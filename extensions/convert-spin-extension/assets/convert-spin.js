@@ -240,6 +240,10 @@
 
   /* ---------- Markup ---------- */
 
+  // Inline and important, because many themes recolor every svg on the page.
+  const paint = (fill, stroke) =>
+    `style="fill:${fill ? css(fill) : "none"}!important;stroke:${stroke ? css(stroke) : "none"}!important"`;
+
   function buildSvg(seg, look) {
     const n = seg.length;
     if (!n) return "";
@@ -257,17 +261,17 @@
         const label = String(g.label || "");
         const size = Math.min(15, (4 * r) / n, 88 / (Math.max(label.length, 1) * 0.64));
         const [x, y] = at((i + 0.5) * step, r - 22).split(" ");
-        return `<path d="M${c} ${c}L${at(i * step, r)}A${r} ${r} 0 0 1 ${at((i + 1) * step, r)}Z" fill="${css(fill)}"/>
-          <text x="${x}" y="${y}" fill="${css(readable(fill))}" font-size="${size.toFixed(1)}" text-anchor="end" dy=".35em" transform="rotate(${(i + 0.5) * step - 90} ${x} ${y})">${esc(label)}</text>`;
+        return `<path d="M${c} ${c}L${at(i * step, r)}A${r} ${r} 0 0 1 ${at((i + 1) * step, r)}Z" ${paint(fill)}/>
+          <text x="${x}" y="${y}" ${paint(readable(fill))} font-size="${size.toFixed(1)}" text-anchor="end" dy=".35em" transform="rotate(${(i + 0.5) * step - 90} ${x} ${y})">${esc(label)}</text>`;
       })
       .join("");
 
     return `<svg viewBox="0 0 300 300" aria-hidden="true">
         <g class="cs-spinner" id="cs-spinner">${slices}
-          <circle cx="${c}" cy="${c}" r="${r + 1}" fill="none" stroke="${css(look.rim)}" stroke-width="4"/>
-          <circle cx="${c}" cy="${c}" r="16" fill="${css(look.bg)}" stroke="${css(look.rim)}" stroke-width="4"/>
+          <circle cx="${c}" cy="${c}" r="${r + 1}" ${paint(null, look.rim)} stroke-width="4"/>
+          <circle cx="${c}" cy="${c}" r="16" ${paint(look.bg, look.rim)} stroke-width="4"/>
         </g>
-        <path d="M274 150L304 137V163Z" fill="${css(look.btn)}" stroke="${css(look.bg)}" stroke-width="3"/>
+        <path d="M274 150L304 137V163Z" ${paint(look.btn, look.bg)} stroke-width="3"/>
       </svg>`;
   }
 
@@ -279,7 +283,7 @@
 
     const card = `
       <div class="cs-card${inline ? " cs-inline" : ""}" ${inline ? "" : 'role="dialog" aria-modal="true" aria-labelledby="cs-title" tabindex="-1"'}>
-        ${inline ? "" : '<button id="cs-close" type="button" class="cs-close" aria-label="Close"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2 2l14 14M16 2L2 16" stroke="currentColor" stroke-width="2"/></svg></button>'}
+        ${inline ? "" : '<button id="cs-close" type="button" class="cs-close" aria-label="Close"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2 2l14 14M16 2L2 16" style="stroke:currentColor!important" stroke-width="2"/></svg></button>'}
         <div class="cs-wheel">${buildSvg(seg, look)}</div>
         <div class="cs-content" id="cs-content" aria-live="polite">
           <h2 class="cs-title" id="cs-title" role="heading" aria-level="2">${esc(thm.title || "Spin to win")}</h2>

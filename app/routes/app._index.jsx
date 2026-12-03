@@ -34,6 +34,8 @@ import {
   getImpressionLimit,
   getEffectiveTier,
 } from "../services/plans";
+import { applyDesign } from "../services/designs.server";
+import DesignGallery from "../components/design-gallery";
 
 const NEXT_TIER_MAP = {
   FREE: "STARTER",
@@ -115,6 +117,7 @@ export const loader = async ({ request }) => {
         select: { leads: true, impressionLogs: true },
       },
     },
+    orderBy: { createdAt: "desc" },
   });
 
   const totalLeads = await prisma.lead.count({
@@ -170,6 +173,11 @@ export const loader = async ({ request }) => {
 export const action = async ({ request }) => {
   const { admin, session } = await authenticate.admin(request);
   const formData = await request.formData();
+
+  if (formData.get("intent") === "applyDesign") {
+    return applyDesign(session.shop, String(formData.get("campaignId") || ""), String(formData.get("design")));
+  }
+
   const planKey = formData.get("planKey");
 
   if (planKey === "AUTO") {
@@ -354,6 +362,8 @@ export default function Dashboard() {
             </p>
           </Banner>
         )}
+
+        <DesignGallery campaigns={activeCampaigns || []} />
 
         {/* Dynamic Impression Tier Meter */}
         <Card padding="500">
