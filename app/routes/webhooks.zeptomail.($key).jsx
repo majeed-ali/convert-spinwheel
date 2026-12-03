@@ -20,10 +20,13 @@ function eventFields(type, detail) {
   return null;
 }
 
-export const action = async ({ request }) => {
+export const action = async ({ request, params }) => {
   const secret = process.env.ZEPTOMAIL_WEBHOOK_SECRET;
-  if (!secret || !safeEqual(request.headers.get("Authorization"), secret)) {
-    return new Response("Unauthorized", { status: 401 });
+  const key = params.key || request.headers.get("Authorization");
+  if (!secret || !safeEqual(key, secret)) {
+    // ZeptoMail only accepts a URL that answers 200 to its unauthenticated test call,
+    // so unverified requests are ignored rather than refused.
+    return new Response("OK");
   }
 
   const payload = await request.json().catch(() => null);
