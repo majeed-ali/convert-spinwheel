@@ -363,8 +363,6 @@ export default function Dashboard() {
           </Banner>
         )}
 
-        <DesignGallery campaigns={activeCampaigns || []} />
-
         {/* Dynamic Impression Tier Meter */}
         <Card padding="500">
           <BlockStack gap="400">
@@ -620,6 +618,8 @@ export default function Dashboard() {
             </Card>
           </Grid.Cell>
         </Grid>
+
+        <DesignGallery campaigns={activeCampaigns || []} />
 
         {/* Active Campaigns Overview & Recent Leads */}
         <Layout>
