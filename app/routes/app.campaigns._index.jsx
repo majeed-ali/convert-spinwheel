@@ -39,8 +39,11 @@ export const action = async ({ request }) => {
   const intent = formData.get("intent");
   const campaignId = formData.get("campaignId");
 
+  // Only campaigns that belong to the signed-in store.
+  const own = { id: String(campaignId), shop: { shopifyDomain: session.shop } };
+
   if (intent === "toggle_status") {
-    const campaign = await prisma.campaign.findUnique({ where: { id: campaignId } });
+    const campaign = await prisma.campaign.findFirst({ where: own });
     if (campaign) {
       await prisma.campaign.update({
         where: { id: campaignId },
@@ -48,7 +51,7 @@ export const action = async ({ request }) => {
       });
     }
   } else if (intent === "delete") {
-    await prisma.campaign.delete({ where: { id: campaignId } });
+    await prisma.campaign.deleteMany({ where: own });
   }
 
   return Response.json({ success: true });

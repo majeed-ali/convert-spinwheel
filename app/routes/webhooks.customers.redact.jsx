@@ -18,21 +18,15 @@ export const action = async ({ request }) => {
     const customerPhone = payload?.customer?.phone;
 
     if ((customerEmail || customerPhone) && shopDomain) {
-      const dbShop = await prisma.shop.findFirst({
-        where: {
-          OR: [
-            { shopifyDomain: shopDomain },
-            { shopifyDomain: { contains: shopDomain } },
-          ],
-        },
-      });
+      const dbShop = await prisma.shop.findUnique({ where: { shopifyDomain: shopDomain } });
       if (dbShop) {
         await prisma.lead.deleteMany({
           where: {
             shopId: dbShop.id,
+            // Only values we were given: an undefined filter would match every lead.
             OR: [
-              { email: customerEmail || undefined },
-              { phone: customerPhone || undefined },
+              ...(customerEmail ? [{ email: customerEmail }] : []),
+              ...(customerPhone ? [{ phone: customerPhone }] : []),
             ],
           },
         });

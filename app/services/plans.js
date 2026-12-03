@@ -2,7 +2,7 @@
 // Keep this list limited to features the app actually ships (App Store requirement 4.2.1).
 export const INCLUDED_FEATURES = [
   "Every ConvertSpin feature included",
-  "Unique Shopify discount code for each winner",
+  "Unique or custom Shopify discount codes",
   "Email & optional phone capture",
   "Exit-intent, scroll, time-delay & cart-value triggers",
   "Klaviyo, Mailchimp & SendGrid sync",

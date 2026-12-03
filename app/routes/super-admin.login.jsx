@@ -1,23 +1,25 @@
-import { redirect } from "react-router";
-import { useActionData, Form } from "react-router";
+import { redirect, useActionData, useLoaderData, Form } from "react-router";
+import {
+  checkAdminPassword,
+  createAdminCookie,
+  isAdminLoginConfigured,
+  isAdminRequest,
+} from "../services/admin-auth.server";
 
 export const loader = async ({ request }) => {
-  const cookieHeader = request.headers.get("Cookie") || "";
-  if (cookieHeader.includes("dev_admin_session=true")) {
+  if (isAdminRequest(request)) {
     return redirect("/super-admin");
   }
-  return null;
+  return { configured: isAdminLoginConfigured() };
 };
 
 export const action = async ({ request }) => {
   const formData = await request.formData();
-  const password = formData.get("password");
-  const expectedPassword = process.env.DEVELOPER_ADMIN_PASSWORD || "admin123";
 
-  if (password === expectedPassword) {
+  if (checkAdminPassword(formData.get("password"))) {
     return redirect("/super-admin", {
       headers: {
-        "Set-Cookie": "dev_admin_session=true; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400",
+        "Set-Cookie": createAdminCookie(),
       },
     });
   }
@@ -26,6 +28,7 @@ export const action = async ({ request }) => {
 };
 
 export default function SuperAdminLogin() {
+  const { configured } = useLoaderData();
   const actionData = useActionData();
 
   return (
@@ -143,7 +146,14 @@ export default function SuperAdminLogin() {
         </Form>
 
         <div style={{ marginTop: "24px", textAlign: "center", fontSize: "12px", color: "#64748B" }}>
-          Set <code>DEVELOPER_ADMIN_PASSWORD</code> in your <code>.env</code> file.
+          {configured ? (
+            "You stay signed in for 24 hours."
+          ) : (
+            <span style={{ color: "#FCA5A5" }}>
+              Sign-in is off because <code>DEVELOPER_ADMIN_PASSWORD</code> isn't set. Add it to the server's environment
+              variables and restart the app.
+            </span>
+          )}
         </div>
       </div>
     </div>

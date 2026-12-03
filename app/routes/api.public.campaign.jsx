@@ -59,7 +59,8 @@ export const loader = async ({ request }) => {
       }
 
       // Check and auto-reset monthly billing cycle if 30 days have passed
-      shop = await checkAndResetMonthlyCycle(shop);
+      // The reset returns the shop without its campaigns, so keep the ones already loaded.
+      shop = { ...(await checkAndResetMonthlyCycle(shop)), campaigns: shop.campaigns };
     }
 
   if (!shop || !shop.campaigns || shop.campaigns.length === 0) {

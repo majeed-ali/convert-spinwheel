@@ -14,14 +14,25 @@ export const action = async ({ request }) => {
 
   // Reset shop plan to FREE and clear tokens on uninstall so reinstalls request approval again
   try {
-    await db.shop.updateMany({
-      where: { shopifyDomain: shop },
-      data: {
-        accessToken: null,
-        currentPlan: "FREE",
-        usageSubscriptionLineItemId: null,
-      },
-    });
+    const existing = await db.shop.findUnique({ where: { shopifyDomain: shop } });
+    if (existing) {
+      const uninstalledAt = existing.uninstalledAt || new Date();
+      await db.shop.update({
+        where: { id: existing.id },
+        data: {
+          accessToken: null,
+          currentPlan: "FREE",
+          usageSubscriptionLineItemId: null,
+          uninstalledAt,
+        },
+      });
+      // Shopify can deliver this webhook more than once; keep one record per uninstall.
+      if (!existing.uninstalledAt) {
+        await db.uninstallRecord.create({
+          data: { shopifyDomain: shop, installedAt: existing.createdAt, uninstalledAt },
+        });
+      }
+    }
   } catch (err) {
     console.error(`[CS Webhook] Error updating shop on uninstall for ${shop}:`, err);
   }

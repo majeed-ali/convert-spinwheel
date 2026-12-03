@@ -9,21 +9,55 @@ import {
   sendAnnouncementTest,
   ANNOUNCEMENT_BATCH_SIZE,
 } from "../services/announcement.server";
+import { clearAdminCookie, requireAdmin } from "../services/admin-auth.server";
+import { getFromAddress, sendSampleEmail } from "../services/email.server";
+import { EMAIL_TEMPLATES } from "../services/email-templates";
+import AdminEmails from "../components/admin-emails";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const STORE_STATUS = {
+  ACTIVE: { label: "In use", color: "#34D399", hint: "Visitors saw the wheel in the last 7 days" },
+  IDLE: { label: "Installed, not showing", color: "#FBBF24", hint: "The app is installed, but no visitor saw the wheel in the last 7 days" },
+  UNINSTALLED: { label: "Uninstalled", color: "#F87171", hint: "The store removed the app" },
+};
 
 export const loader = async ({ request }) => {
-  const cookieHeader = request.headers.get("Cookie") || "";
-  if (!cookieHeader.includes("dev_admin_session=true")) {
-    return redirect("/super-admin/login");
-  }
+  requireAdmin(request);
 
   // Fetch all registered shops
-  const allShops = await prisma.shop.findMany({
+  const shopRows = await prisma.shop.findMany({
     include: {
       _count: {
         select: { campaigns: true, leads: true, impressionLogs: true },
       },
     },
     orderBy: { createdAt: "desc" },
+  });
+
+  // Shopify keeps an offline session for every store that has the app installed.
+  const [installedSessions, lastViews, uninstallRecords, emailLogs] = await Promise.all([
+    prisma.session.findMany({ where: { isOnline: false }, select: { shop: true }, distinct: ["shop"] }),
+    prisma.impressionLog.groupBy({ by: ["shopId"], _max: { timestamp: true } }),
+    prisma.uninstallRecord.findMany({ orderBy: { uninstalledAt: "desc" } }),
+    prisma.emailLog.findMany({ orderBy: { sentAt: "desc" }, take: 300 }),
+  ]);
+  const installedDomains = new Set(installedSessions.map((s) => s.shop));
+  const lastViewByShop = new Map(lastViews.map((v) => [v.shopId, v._max.timestamp]));
+
+  const allShops = shopRows.map(({ accessToken, klaviyoApiKey, mailchimpApiKey, sendgridApiKey, ...shop }) => {
+    const lastViewAt = lastViewByShop.get(shop.id) || null;
+    const installed = !shop.uninstalledAt && installedDomains.has(shop.shopifyDomain);
+    const status = !installed ? "UNINSTALLED" : lastViewAt && Date.now() - lastViewAt < 7 * DAY_MS ? "ACTIVE" : "IDLE";
+    return { ...shop, lastViewAt, status };
+  });
+
+  // Stores Shopify has already asked us to delete, newest uninstall per store.
+  const knownDomains = new Set(allShops.map((s) => s.shopifyDomain));
+  const deletedStores = uninstallRecords.filter((record) => {
+    if (knownDomains.has(record.shopifyDomain)) return false;
+    knownDomains.add(record.shopifyDomain);
+    return true;
   });
 
   // Fetch all captured leads across all shops
@@ -55,7 +89,8 @@ export const loader = async ({ request }) => {
     console.error("[Super Admin] Billing history query error:", err);
   }
 
-  const totalStores = allShops.length;
+  const installedShops = allShops.filter((s) => s.status !== "UNINSTALLED");
+  const totalStores = installedShops.length;
 
   let freeStores = 0;
   let starterStores = 0;
@@ -67,7 +102,7 @@ export const loader = async ({ request }) => {
   let totalImpressionsMonth = 0;
   let totalLeadsCaptured = allLeads.length;
 
-  allShops.forEach((shop) => {
+  installedShops.forEach((shop) => {
     totalImpressionsMonth += shop.monthlyImpressionsCount || 0;
 
     let plan = (shop.currentPlan || "FREE").toUpperCase();
@@ -91,6 +126,10 @@ export const loader = async ({ request }) => {
   return JSON.parse(
     JSON.stringify({
       allShops,
+      deletedStores,
+      emailLogs,
+      emailFrom: getFromAddress(),
+      bounceTracking: Boolean(process.env.ZEPTOMAIL_WEBHOOK_SECRET),
       allLeads,
       allBillingHistory,
       totalStores,
@@ -99,6 +138,7 @@ export const loader = async ({ request }) => {
       basicStores,
       growthStores,
       proStores,
+      autoStores,
       mrr,
       arr,
       totalImpressionsMonth,
@@ -111,10 +151,7 @@ export const loader = async ({ request }) => {
 };
 
 export const action = async ({ request }) => {
-  const cookieHeader = request.headers.get("Cookie") || "";
-  if (!cookieHeader.includes("dev_admin_session=true")) {
-    return redirect("/super-admin/login");
-  }
+  requireAdmin(request);
 
   const formData = await request.formData();
   const actionType = formData.get("actionType");
@@ -129,6 +166,18 @@ export const action = async ({ request }) => {
       announcement: ok
         ? { message: `Test email sent to ${to}.` }
         : { error: "Test email failed. Check the SMTP settings and server logs." },
+    });
+  }
+
+  if (actionType === "sendSampleEmail") {
+    const to = String(formData.get("testEmail") || "").trim();
+    const template = String(formData.get("template"));
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to) || !Object.hasOwn(EMAIL_TEMPLATES, template)) {
+      return Response.json({ sample: { error: "Enter a valid email address." } });
+    }
+    const ok = await sendSampleEmail(template, to);
+    return Response.json({
+      sample: ok ? { message: `Test sent to ${to}.` } : { error: "The test was not sent. The delivery log below shows why." },
     });
   }
 
@@ -155,7 +204,7 @@ export const action = async ({ request }) => {
 
   return redirect("/super-admin/login", {
     headers: {
-      "Set-Cookie": "dev_admin_session=; Path=/; HttpOnly; Max-Age=0",
+      "Set-Cookie": clearAdminCookie(),
     },
   });
 };
@@ -163,6 +212,10 @@ export const action = async ({ request }) => {
 export default function SuperAdminDashboard() {
   const {
     allShops = [],
+    deletedStores = [],
+    emailLogs = [],
+    emailFrom,
+    bounceTracking = false,
     allLeads = [],
     allBillingHistory = [],
     totalStores = 0,
@@ -171,6 +224,7 @@ export default function SuperAdminDashboard() {
     basicStores = 0,
     growthStores = 0,
     proStores = 0,
+    autoStores = 0,
     mrr = "0.00",
     arr = "0.00",
     totalImpressionsMonth = 0,
@@ -183,7 +237,12 @@ export default function SuperAdminDashboard() {
   const navigation = useNavigation();
   const pendingAction = navigation.state !== "idle" ? navigation.formData?.get("actionType") : null;
 
-  const [activeTab, setActiveTab] = useState("stores"); // "stores" | "leads" | "history"
+  const [activeTab, setActiveTab] = useState("stores"); // "stores" | "leads" | "history" | "emails"
+  const [storeStatus, setStoreStatus] = useState("ALL");
+  const storeCounts = { ACTIVE: 0, IDLE: 0, UNINSTALLED: deletedStores.length };
+  allShops.forEach((s) => storeCounts[s.status]++);
+  const shownShops = allShops.filter((s) => storeStatus === "ALL" || s.status === storeStatus);
+  const shownDeleted = storeStatus === "ALL" || storeStatus === "UNINSTALLED" ? deletedStores : [];
   const [selectedDomain, setSelectedDomain] = useState("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [pageSize, setPageSize] = useState(25);
@@ -392,14 +451,16 @@ export default function SuperAdminDashboard() {
             }}
           >
             <div style={{ fontSize: "13px", color: "#94A3B8", fontWeight: "600", marginBottom: "8px" }}>
-              Active Installed Merchant Stores
+              Stores With the App Installed
             </div>
             <div style={{ fontSize: "32px", fontWeight: "800", color: "#6366F1", marginBottom: "4px" }}>
               {totalStores}
             </div>
             <div style={{ fontSize: "12px", color: "#94A3B8" }}>
               <span style={{ color: "#38BDF8" }}>{freeStores} Free</span> •{" "}
-              <span style={{ color: "#34D399" }}>{starterStores + basicStores + growthStores + proStores} Paid</span>
+              <span style={{ color: "#34D399" }}>{starterStores + basicStores + growthStores + proStores} Paid</span> •{" "}
+              <span style={{ color: "#10B981" }}>{autoStores} Auto-Scale</span> •{" "}
+              <span style={{ color: "#F87171" }}>{storeCounts.UNINSTALLED} Uninstalled</span>
             </div>
           </div>
 
@@ -548,7 +609,7 @@ export default function SuperAdminDashboard() {
         </div>
 
         {/* Tab Navigation Switcher */}
-        <div style={{ display: "flex", gap: "12px", marginBottom: "20px" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", marginBottom: "20px" }}>
           <button
             onClick={() => setActiveTab("stores")}
             style={{
@@ -567,7 +628,7 @@ export default function SuperAdminDashboard() {
               boxShadow: activeTab === "stores" ? "0 4px 12px rgba(59, 130, 246, 0.3)" : "none",
             }}
           >
-            🏬 Installed Stores Directory ({totalStores})
+            🏬 Stores ({allShops.length + deletedStores.length})
           </button>
 
           <button
@@ -623,9 +684,35 @@ export default function SuperAdminDashboard() {
           >
             📜 Monthly Billing & Usage History ({allBillingHistory.length})
           </button>
+
+          <button
+            onClick={() => setActiveTab("emails")}
+            style={{
+              backgroundColor: activeTab === "emails" ? "#3B82F6" : "#1E293B",
+              color: "#FFFFFF",
+              border: activeTab === "emails" ? "1px solid #60A5FA" : "1px solid #334155",
+              padding: "10px 20px",
+              borderRadius: "10px",
+              fontSize: "14px",
+              fontWeight: "700",
+              cursor: "pointer",
+            }}
+          >
+            ✉️ Sent Emails & Designs
+          </button>
         </div>
 
-        {/* TAB 1: Installed Stores Directory */}
+        {activeTab === "emails" && (
+          <AdminEmails
+            emailLogs={emailLogs}
+            emailFrom={emailFrom}
+            bounceTracking={bounceTracking}
+            result={actionData?.sample}
+            pendingAction={pendingAction}
+          />
+        )}
+
+        {/* TAB 1: Stores Directory */}
         {activeTab === "stores" && (
           <div
             style={{
@@ -639,11 +726,34 @@ export default function SuperAdminDashboard() {
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px" }}>
               <div>
                 <h2 style={{ fontSize: "18px", fontWeight: "700", margin: "0 0 4px 0", color: "#FFFFFF" }}>
-                  Merchant Stores Directory ({totalStores})
+                  Merchant Stores
                 </h2>
                 <span style={{ fontSize: "12px", color: "#94A3B8" }}>
-                  Active pricing tiers: Free (1k), Starter (5k), Basic (20k), Growth (50k), Pro (150k)
+                  In use means a visitor saw the wheel in the last 7 days.
                 </span>
+              </div>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                {["ALL", ...Object.keys(STORE_STATUS)].map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={storeStatus === key}
+                    onClick={() => setStoreStatus(key)}
+                    style={{
+                      backgroundColor: storeStatus === key ? "#1D4ED8" : "#0F172A",
+                      color: "#F8FAFC",
+                      border: "1px solid #475569",
+                      borderRadius: "8px",
+                      padding: "8px 12px",
+                      fontSize: "13px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {key === "ALL"
+                      ? `All (${allShops.length + deletedStores.length})`
+                      : `${STORE_STATUS[key].label} (${storeCounts[key]})`}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -652,6 +762,7 @@ export default function SuperAdminDashboard() {
                 <thead>
                   <tr style={{ borderBottom: "1px solid #334155", color: "#94A3B8", fontSize: "12px", textTransform: "uppercase" }}>
                     <th style={{ padding: "12px 16px" }}>Shop Domain</th>
+                    <th style={{ padding: "12px 16px" }}>Status</th>
                     <th style={{ padding: "12px 16px" }}>Subscribed / Dynamic Plan</th>
                     <th style={{ padding: "12px 16px" }}>Monthly Impressions</th>
                     <th style={{ padding: "12px 16px" }}>Leads Captured</th>
@@ -660,14 +771,15 @@ export default function SuperAdminDashboard() {
                   </tr>
                 </thead>
                 <tbody>
-                  {allShops.length === 0 ? (
+                  {shownShops.length + shownDeleted.length === 0 ? (
                     <tr>
-                      <td colSpan="6" style={{ padding: "32px", textAlign: "center", color: "#64748B" }}>
-                        No merchant stores installed yet.
+                      <td colSpan="7" style={{ padding: "32px", textAlign: "center", color: "#94A3B8" }}>
+                        No stores here.
                       </td>
                     </tr>
                   ) : (
-                    allShops.map((shop) => {
+                    shownShops.map((shop) => {
+                      const status = STORE_STATUS[shop.status];
                       const count = shop.monthlyImpressionsCount || 0;
                       const planKey = (shop.currentPlan || "FREE").toUpperCase();
                       const tier = planKey === "AUTO" ? AUTO_SCALE_PLAN : PLAN_TIERS[planKey] || PLAN_TIERS.FREE;
@@ -700,6 +812,18 @@ export default function SuperAdminDashboard() {
                                   </div>
                                 )}
                               </div>
+                            </div>
+                          </td>
+                          <td style={{ padding: "14px 16px", fontSize: "13px" }} title={status.hint}>
+                            <strong style={{ color: status.color }}>{status.label}</strong>
+                            <div style={{ color: "#94A3B8", fontSize: "12px", marginTop: "3px" }}>
+                              {shop.status === "UNINSTALLED"
+                                ? shop.uninstalledAt
+                                  ? `On ${new Date(shop.uninstalledAt).toLocaleDateString()}`
+                                  : "Date not recorded"
+                                : shop.lastViewAt
+                                ? `Last seen by a visitor ${new Date(shop.lastViewAt).toLocaleDateString()}`
+                                : "Never seen by a visitor"}
                             </div>
                           </td>
                           <td style={{ padding: "14px 16px" }}>
@@ -873,6 +997,20 @@ export default function SuperAdminDashboard() {
                       );
                     })
                   )}
+                  {shownDeleted.map((record) => (
+                    <tr key={record.id} style={{ borderBottom: "1px solid #334155", fontSize: "13px", color: "#94A3B8" }}>
+                      <td style={{ padding: "14px 16px", fontSize: "14px", fontWeight: "600" }}>{record.shopifyDomain}</td>
+                      <td style={{ padding: "14px 16px" }}>
+                        <strong style={{ color: STORE_STATUS.UNINSTALLED.color }}>Uninstalled</strong>
+                        <div style={{ fontSize: "12px", marginTop: "3px" }}>On {new Date(record.uninstalledAt).toLocaleDateString()}</div>
+                      </td>
+                      <td colSpan="3" style={{ padding: "14px 16px" }}>
+                        Data deleted at Shopify's request
+                      </td>
+                      <td style={{ padding: "14px 16px" }}>{new Date(record.installedAt).toLocaleDateString()}</td>
+                      <td />
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

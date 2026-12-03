@@ -1,29 +1,23 @@
-(function() {
+(function () {
   "use strict";
 
+  // Set by the campaign editor to render the same popup without any network calls.
+  const preview = window.__CS_PREVIEW__;
+  const API = `${window.location.origin}/apps/convert-spin`;
+
+  let root = null;
   let cData = null;
   let hasSpun = false;
   let userClosed = false;
   let impLogged = false;
+  let lastFocus = null;
 
-  function getStorage(k) {
+  function storage(method, ...args) {
     try {
-      return localStorage.getItem(k);
+      return localStorage[method](...args);
     } catch (e) {
       return null;
     }
-  }
-
-  function setStorage(k, v) {
-    try {
-      localStorage.setItem(k, v);
-    } catch (e) {}
-  }
-
-  function removeStorage(k) {
-    try {
-      localStorage.removeItem(k);
-    } catch (e) {}
   }
 
   function getSessionHash() {
@@ -39,253 +33,327 @@
     }
   }
 
+  const shopDomain = () => (cData && cData.shopDomain) || root.getAttribute("data-shop") || window.location.hostname;
+  const isInline = () => cData.type === "EMBED" || root.getAttribute("data-mode") === "inline";
+
   function init() {
-    let r = document.getElementById("convert-spin-root");
-    if (!r) {
-      r = document.createElement("div");
-      r.id = "convert-spin-root";
-      document.body.appendChild(r);
+    root = document.getElementById("convert-spin-root");
+    if (!root) {
+      root = document.createElement("div");
+      root.id = "convert-spin-root";
+      document.body.appendChild(root);
     }
 
-    const s = r.getAttribute("data-shop") || window.location.hostname;
-    const c = parseFloat(r.getAttribute("data-cart-total") || "0");
-    const pb = `${window.location.origin}/apps/convert-spin`;
-    const url = `${pb}/campaign?shop=${encodeURIComponent(s)}`;
-    const sHash = getSessionHash();
+    if (preview) {
+      const show = (campaign) => {
+        cData = campaign;
+        renderDom();
+        if (!isInline()) document.getElementById("cs-overlay").classList.add("cs-active");
+      };
+      window.addEventListener("message", (e) => {
+        if (e.source === window.parent && e.data && e.data.csCampaign) show(e.data.csCampaign);
+      });
+      show(preview);
+      return;
+    }
 
-    fetch(url)
+    fetch(`${API}/campaign?shop=${encodeURIComponent(root.getAttribute("data-shop") || window.location.hostname)}`)
       .then((res) => res.json())
       .then((data) => {
         if (!data || !data.campaign) return;
         cData = data.campaign;
-        if (data.shopDomain) {
-          cData.shopDomain = data.shopDomain;
-        }
-        start(r, s, c, pb, sHash);
+        if (data.shopDomain) cData.shopDomain = data.shopDomain;
+        start();
       })
       .catch((err) => console.error("[CS] Init error:", err));
   }
 
-  function start(r, s, c, apiBase, sHash) {
-    if (!cData) return;
-    const { id, triggers: trg, themeSettings: thm, segments: seg } = cData;
+  function start() {
+    const trg = cData.triggers || {};
+    const lockKey = `cs_claimed_time_${cData.id}`;
+    const lockedUntil = parseInt(storage("getItem", lockKey), 10);
+    if (Date.now() < lockedUntil) hasSpun = true;
+    else storage("removeItem", lockKey);
 
-    const lockStr = getStorage(`cs_claimed_time_${id}`);
-    if (lockStr) {
-      const exp = parseInt(lockStr, 10);
-      if (!isNaN(exp) && Date.now() < exp) {
-        hasSpun = true;
-      } else {
-        removeStorage(`cs_claimed_time_${id}`);
-        hasSpun = false;
-      }
-    }
+    const cartTotal = parseFloat(root.getAttribute("data-cart-total") || "0");
+    if (trg.cartValueMin && cartTotal < trg.cartValueMin) return;
 
-    if (trg && trg.cartValueMin && c < trg.cartValueMin) return;
+    renderDom();
+    if (isInline() || hasSpun) return;
 
-    renderDom(r, thm || {}, seg || []);
+    const autoShow = () => {
+      if (!userClosed) showPopup();
+    };
 
-    if (cData.type === "EMBED" || r.getAttribute("data-mode") === "inline" || hasSpun) return;
+    const delay = typeof trg.timeDelay === "number" ? Math.max(5, trg.timeDelay) : 5;
+    setTimeout(autoShow, delay * 1000);
 
-    const delay = trg && typeof trg.timeDelay === "number" ? Math.max(5, trg.timeDelay) : 5;
-    setTimeout(() => {
-      if (!hasSpun && !userClosed) showPopup(s, apiBase, sHash);
-    }, delay * 1000);
-
-    if (trg && trg.exitIntent && !hasSpun) {
+    if (trg.exitIntent) {
       document.addEventListener("mouseleave", (e) => {
-        if (e.clientY <= 10 && !hasSpun && !userClosed) showPopup(s, apiBase, sHash);
+        if (e.clientY <= 10) autoShow();
       });
     }
 
-    if (trg && trg.scrollDepth && trg.scrollDepth > 0 && !hasSpun) {
-      window.addEventListener("scroll", () => {
-        if (hasSpun || userClosed) return;
-        const st = window.scrollY || document.documentElement.scrollTop;
-        const dh = document.documentElement.scrollHeight - document.documentElement.clientHeight;
-        if (dh > 0 && (st / dh) * 100 >= (trg.scrollDepth || 50)) {
-          showPopup(s, apiBase, sHash);
-        }
-      });
+    if (trg.scrollDepth > 0) {
+      window.addEventListener(
+        "scroll",
+        () => {
+          const doc = document.documentElement;
+          const distance = doc.scrollHeight - doc.clientHeight;
+          if (distance > 0 && (window.scrollY / distance) * 100 >= trg.scrollDepth) autoShow();
+        },
+        { passive: true },
+      );
     }
   }
 
-  function showPopup(s, apiBase, sHash) {
+  function showPopup() {
     const o = document.getElementById("cs-overlay");
-    if (!o || hasSpun || userClosed) return;
+    if (!o || hasSpun || o.classList.contains("cs-active")) return;
+    lastFocus = document.activeElement;
     o.classList.add("cs-active");
+    o.querySelector(".cs-card").focus({ preventScroll: true });
 
-    if (!impLogged && cData) {
+    if (!impLogged && !preview) {
       impLogged = true;
-      const targetShop = cData.shopDomain || s;
-      const p = JSON.stringify({ shopDomain: targetShop, campaignId: cData.id, sessionHash: sHash });
-      const ep = `${apiBase}/impression`;
+      const body = JSON.stringify({ shopDomain: shopDomain(), campaignId: cData.id, sessionHash: getSessionHash() });
       if (navigator.sendBeacon) {
-        navigator.sendBeacon(ep, p);
+        navigator.sendBeacon(`${API}/impression`, body);
       } else {
-        fetch(ep, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: p,
-        }).catch(() => {});
+        fetch(`${API}/impression`, { method: "POST", headers: { "Content-Type": "application/json" }, body }).catch(() => {});
       }
     }
   }
 
-  function hidePopup(e) {
-    if (e) {
-      if (e.preventDefault) e.preventDefault();
-      if (e.stopPropagation) e.stopPropagation();
-    }
+  function hidePopup() {
     const o = document.getElementById("cs-overlay");
-    if (o) o.classList.remove("cs-active");
+    if (!o || !o.classList.contains("cs-active")) return;
+    o.classList.remove("cs-active");
     userClosed = true;
+    if (lastFocus && lastFocus.focus) lastFocus.focus({ preventScroll: true });
   }
 
-  function renderDom(r, thm, seg) {
-    const pCol = thm.primaryColor || "#4F46E5";
-    const defaultBtnText = thm.buttonText || "Spin The Wheel Now";
+  /* ---------- Colors ---------- */
 
-    if (cData.type === "EMBED" || r.getAttribute("data-mode") === "inline") {
-      r.innerHTML = `
-        <div class="cs-inline-card" style="display:flex;flex-wrap:wrap;gap:24px;background:${thm.backgroundColor || '#FFF'};padding:30px;border-radius:16px;box-shadow:0 10px 25px rgba(0,0,0,0.08);align-items:center;justify-content:center;max-width:850px;margin:20px auto;">
-          <div class="cs-wheel-wrapper" style="position:relative;width:300px;height:300px;">
-            <div class="cs-pointer-pin"></div>
-            <div style="width:100%;height:100%;">${buildSvg(seg, pCol)}</div>
-          </div>
-          <div class="cs-content-col" id="cs-content-col" style="flex:1;min-width:280px;">
-            <h2 class="cs-title" style="color:${thm.textColor || "#0F172A"};font-size:24px;margin-bottom:8px;">${esc(thm.title || "Spin & Win!")}</h2>
-            <p class="cs-subtitle" style="margin-bottom:16px;">${esc(thm.subtitle || "Enter email to win an exclusive prize.")}</p>
-            <div id="cs-error-msg" style="display:none;color:#DC2626;font-size:13px;margin-bottom:10px;"></div>
-            <form id="cs-spin-form" class="cs-form-group">
-              <input type="email" id="cs-email-input" class="cs-input" placeholder="Enter email address" required />
-              ${thm.requirePhone ? '<input type="tel" id="cs-phone-input" class="cs-input" placeholder="Enter phone" required />' : ""}
-              <label class="cs-consent-label">
-                <input type="checkbox" id="cs-gdpr-check" required checked />
-                <span>${esc(thm.gdprNotice || "I agree to marketing updates.")}</span>
-              </label>
-              <button type="submit" id="cs-spin-submit" class="cs-spin-btn" style="background:${pCol}">${esc(defaultBtnText)}</button>
-            </form>
-          </div>
-        </div>`;
-      document.getElementById("cs-spin-form").addEventListener("submit", onSpin);
-      return;
-    }
+  const ctx = document.createElement("canvas").getContext("2d");
 
-    const isSlide = cData.type === "SLIDE_IN" || cData.type === "SLIDEIN";
-    const ovCls = isSlide ? "cs-slidein-overlay" : "cs-popup-overlay";
-    const cardCls = isSlide ? "cs-slidein-card" : "cs-modal-card";
-    const iconSvg = thm.launcherSvg
-      ? `<span style="display:inline-flex;align-items:center;width:20px;height:20px;margin-right:6px;">${thm.launcherSvg}</span>`
-      : "";
-    const launchStyle = hasSpun ? `background:${pCol};display:none !important;` : `background:${pCol};`;
+  // Any CSS color to [r, g, b]; null when it is invalid or see-through.
+  function rgb(color) {
+    if (!color || !ctx) return null;
+    ctx.fillStyle = "#010203";
+    ctx.fillStyle = color;
+    const v = ctx.fillStyle;
+    if (v === "#010203") return null;
+    if (v[0] === "#") return [1, 3, 5].map((i) => parseInt(v.slice(i, i + 2), 16));
+    const m = v.match(/^rgba?\(([^)]+)\)/);
+    const parts = m ? m[1].split(",").map(parseFloat) : [];
+    return parts.length === 4 && parts[3] > 0.5 ? parts.slice(0, 3) : null;
+  }
 
-    r.innerHTML = `
-      <div id="cs-overlay" class="${ovCls}">
-        <div class="${cardCls}">
-          <button id="cs-close-btn" type="button" class="cs-close-btn" title="Close">&times;</button>
-          <div class="cs-wheel-wrapper">
-            <div class="cs-pointer-pin"></div>
-            <div style="width:100%;height:100%;">${buildSvg(seg, pCol)}</div>
-          </div>
-          <div class="cs-content-col" id="cs-content-col">
-            <h2 class="cs-title" style="color:${thm.textColor || "#0F172A"}">${esc(thm.title || "Spin & Win!")}</h2>
-            <p class="cs-subtitle">${esc(thm.subtitle || "Enter email to win an exclusive prize.")}</p>
-            <div id="cs-error-msg" style="display:none;color:#DC2626;font-size:13px;margin-bottom:10px;"></div>
-            <form id="cs-spin-form" class="cs-form-group">
-              <input type="email" id="cs-email-input" class="cs-input" placeholder="Enter email address" required />
-              ${thm.requirePhone ? '<input type="tel" id="cs-phone-input" class="cs-input" placeholder="Enter phone" required />' : ""}
-              <label class="cs-consent-label">
-                <input type="checkbox" id="cs-gdpr-check" required checked />
-                <span>${esc(thm.gdprNotice || "I agree to marketing updates.")}</span>
-              </label>
-              <button type="submit" id="cs-spin-submit" class="cs-spin-btn" style="background:${pCol}">${esc(defaultBtnText)}</button>
-            </form>
-          </div>
-        </div>
-      </div>
-      <button id="cs-launcher-btn" type="button" class="cs-launcher-btn" style="${launchStyle}">${iconSvg}${esc(thm.floatingLauncherText || "🎁 Spin to Win!")}</button>`;
+  const css = (c) => `rgb(${c.map(Math.round).join(",")})`;
+  const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
 
-    const cBtn = document.getElementById("cs-close-btn");
-    if (cBtn) cBtn.addEventListener("click", hidePopup);
-
-    const ovEl = document.getElementById("cs-overlay");
-    if (ovEl) {
-      ovEl.addEventListener("click", (e) => {
-        if (e.target === ovEl) hidePopup(e);
-      });
-    }
-
-    document.getElementById("cs-launcher-btn").addEventListener("click", () => {
-      showPopup(cData ? cData.shopDomain : window.location.hostname, `${window.location.origin}/apps/convert-spin`, getSessionHash());
+  function luminance(c) {
+    const [r, g, b] = c.map((v) => {
+      v /= 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
     });
-
-    document.getElementById("cs-spin-form").addEventListener("submit", onSpin);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   }
 
-  function buildSvg(seg, pCol) {
-    if (!seg || !seg.length) return "";
+  function contrast(a, b) {
+    const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  }
+
+  const BLACK = [17, 17, 17];
+  const WHITE = [255, 255, 255];
+  const readable = (bg) => (contrast(bg, WHITE) >= contrast(bg, BLACK) ? WHITE : BLACK);
+
+  // Theme variables hold either a full color or bare numbers such as "18, 18, 18".
+  function themeVariable(name) {
+    const v = getComputedStyle(document.body).getPropertyValue(name).trim();
+    return rgb(/^[\d.]+[\s,]+[\d.]+[\s,]+[\d.]+$/.test(v) ? `rgb(${v.split(/[\s,]+/).join(",")})` : v);
+  }
+
+  // Reads the look of the store's own theme.
+  function storeColors() {
+    const body = getComputedStyle(document.body);
+    const bg = rgb(body.backgroundColor) || rgb(getComputedStyle(document.documentElement).backgroundColor) || WHITE;
+    let text = rgb(body.color);
+    if (!text || contrast(bg, text) < 4.5) text = readable(bg);
+
+    const stands = (c) => c && contrast(c, bg) >= 1.6;
+    let btn = null;
+    const buttons = document.querySelectorAll(
+      '[name="add"], .product-form__submit, .button--primary, .btn--primary, .button:not(.button--secondary):not(.button--tertiary), .btn:not(.btn--secondary)',
+    );
+    for (let i = 0; i < buttons.length && i < 20 && !btn; i++) {
+      const c = rgb(getComputedStyle(buttons[i]).backgroundColor);
+      if (stands(c)) btn = c;
+    }
+    if (!btn) {
+      btn = ["--color-button", "--color-primary-button-background", "--color-button-background", "--color-primary"].map(themeVariable).find(stands) || text;
+    }
+
+    return { bg, text, btn, rim: btn, slices: [btn, mix(bg, text, 0.1), mix(btn, bg, 0.35)] };
+  }
+
+  function applyLook(thm, seg) {
+    let look;
+    if (thm.design === "store") {
+      look = storeColors();
+      const n = seg.length;
+      // Two tones alternate; an odd last slice takes the third so neighbours never match.
+      look.slices = seg.map((_, i) => look.slices[n % 2 && i === n - 1 ? 2 : i % 2]);
+    } else {
+      const bg = rgb(thm.backgroundColor) || WHITE;
+      const text = rgb(thm.textColor) || readable(bg);
+      const btn = rgb(thm.primaryColor) || text;
+      look = { bg, text, btn, rim: rgb(thm.rimColor) || text, slices: seg.map((g) => rgb(g.hexColor) || btn) };
+    }
+
+    const number = (v, fallback) => (v === undefined || v === "" || isNaN(v) ? fallback : Number(v));
+    const heading = document.querySelector("main h1, main h2, h1, h2");
+    const fonts = {
+      sans: '"Helvetica Neue", Helvetica, Arial, sans-serif',
+      serif: 'Georgia, "Times New Roman", serif',
+    };
+    const font = fonts[thm.font];
+
+    const vars = {
+      "--cs-bg": css(look.bg),
+      "--cs-text": css(look.text),
+      "--cs-muted": css(mix(look.bg, look.text, 0.75)),
+      "--cs-line": css(mix(look.bg, look.text, 0.4)),
+      "--cs-btn": css(look.btn),
+      "--cs-btn-text": css(readable(look.btn)),
+      "--cs-error": luminance(look.bg) < 0.2 ? "#ff8a80" : "#b3140c",
+      "--cs-radius": `${number(thm.cornerRadius, 0)}px`,
+      "--cs-overlay": number(thm.overlayOpacity, 70) / 100,
+      "--cs-heading-font": font || (heading && !root.contains(heading) ? getComputedStyle(heading).fontFamily : "inherit"),
+    };
+    Object.keys(vars).forEach((k) => root.style.setProperty(k, vars[k]));
+    root.style.fontFamily = font || "";
+    return look;
+  }
+
+  /* ---------- Markup ---------- */
+
+  function buildSvg(seg, look) {
     const n = seg.length;
-    const sa = 360 / n;
-    const r = 140;
+    if (!n) return "";
     const c = 150;
-    let p = "";
+    const r = 140;
+    const step = 360 / n;
+    const at = (deg, radius) => {
+      const a = ((deg - 90) * Math.PI) / 180;
+      return `${(c + radius * Math.cos(a)).toFixed(2)} ${(c + radius * Math.sin(a)).toFixed(2)}`;
+    };
 
-    seg.forEach((g, i) => {
-      const sDeg = i * sa - 90;
-      const eDeg = (i + 1) * sa - 90;
-      const sRad = (sDeg * Math.PI) / 180;
-      const eRad = (eDeg * Math.PI) / 180;
-      const x1 = c + r * Math.cos(sRad);
-      const y1 = c + r * Math.sin(sRad);
-      const x2 = c + r * Math.cos(eRad);
-      const y2 = c + r * Math.sin(eRad);
-      const lArc = sa > 180 ? 1 : 0;
-      const pData = `M ${c} ${c} L ${x1} ${y1} A ${r} ${r} 0 ${lArc} 1 ${x2} ${y2} Z`;
-      const tAng = sDeg + sa / 2;
-      const tX = c + r * 0.65 * Math.cos((tAng * Math.PI) / 180);
-      const tY = c + r * 0.65 * Math.sin((tAng * Math.PI) / 180);
-      p += `<path d="${pData}" fill="${g.hexColor || "#3B82F6"}" stroke="#FFF" stroke-width="2"/><text x="${tX}" y="${tY}" fill="#FFF" font-size="12" font-weight="bold" text-anchor="middle" dominant-baseline="middle" transform="rotate(${tAng + 90},${tX},${tY})">${esc(g.label)}</text>`;
-    });
+    const slices = seg
+      .map((g, i) => {
+        const fill = look.slices[i];
+        const label = String(g.label || "");
+        const size = Math.min(15, (4 * r) / n, 88 / (Math.max(label.length, 1) * 0.64));
+        const [x, y] = at((i + 0.5) * step, r - 22).split(" ");
+        return `<path d="M${c} ${c}L${at(i * step, r)}A${r} ${r} 0 0 1 ${at((i + 1) * step, r)}Z" fill="${css(fill)}"/>
+          <text x="${x}" y="${y}" fill="${css(readable(fill))}" font-size="${size.toFixed(1)}" text-anchor="end" dy=".35em" transform="rotate(${(i + 0.5) * step - 90} ${x} ${y})">${esc(label)}</text>`;
+      })
+      .join("");
 
-    return `
-      <svg class="cs-svg-wheel" id="cs-svg-wheel" viewBox="0 0 300 300">
-        <circle cx="${c}" cy="${c}" r="${r + 4}" fill="#0F172A" stroke="#F59E0B" stroke-width="5" />
-        <g>${p}</g>
-        <circle cx="${c}" cy="${c}" r="24" fill="#FFF" stroke="${pCol}" stroke-width="4"/>
-        <text x="${c}" y="${c}" fill="${pCol}" font-size="10" font-weight="bold" text-anchor="middle" dominant-baseline="middle">SPIN</text>
+    return `<svg viewBox="0 0 300 300" aria-hidden="true">
+        <g class="cs-spinner" id="cs-spinner">${slices}
+          <circle cx="${c}" cy="${c}" r="${r + 1}" fill="none" stroke="${css(look.rim)}" stroke-width="4"/>
+          <circle cx="${c}" cy="${c}" r="16" fill="${css(look.bg)}" stroke="${css(look.rim)}" stroke-width="4"/>
+        </g>
+        <path d="M274 150L304 137V163Z" fill="${css(look.btn)}" stroke="${css(look.bg)}" stroke-width="3"/>
       </svg>`;
   }
 
-  function onSpin(e) {
-    e.preventDefault();
-    if (hasSpun || !cData) return;
+  function renderDom() {
+    const thm = cData.themeSettings || {};
+    const seg = cData.segments || [];
+    const look = applyLook(thm, seg);
+    const inline = isInline();
 
-    const eIn = document.getElementById("cs-email-input");
-    const pIn = document.getElementById("cs-phone-input");
-    const btn = document.getElementById("cs-spin-submit");
-    const errBox = document.getElementById("cs-error-msg");
-    const origBtnText = (cData.themeSettings && cData.themeSettings.buttonText) || "Spin The Wheel Now";
+    const card = `
+      <div class="cs-card${inline ? " cs-inline" : ""}" ${inline ? "" : 'role="dialog" aria-modal="true" aria-labelledby="cs-title" tabindex="-1"'}>
+        ${inline ? "" : '<button id="cs-close" type="button" class="cs-close" aria-label="Close"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2 2l14 14M16 2L2 16" stroke="currentColor" stroke-width="2"/></svg></button>'}
+        <div class="cs-wheel">${buildSvg(seg, look)}</div>
+        <div class="cs-content" id="cs-content" aria-live="polite">
+          <h2 class="cs-title" id="cs-title" role="heading" aria-level="2">${esc(thm.title || "Spin to win")}</h2>
+          <p class="cs-subtitle">${esc(thm.subtitle || "Enter your email for a chance to win.")}</p>
+          <div class="cs-error" id="cs-error" role="alert" hidden></div>
+          <form id="cs-form" class="cs-form">
+            <input type="email" id="cs-email" class="cs-input" placeholder="Email address" aria-label="Email address" autocomplete="email" required>
+            ${thm.requirePhone ? '<input type="tel" id="cs-phone" class="cs-input" placeholder="Phone number" aria-label="Phone number" autocomplete="tel" required>' : ""}
+            <label class="cs-consent">
+              <input type="checkbox" required checked>
+              <span>${esc(thm.gdprNotice || "I agree to receive marketing updates.")}</span>
+            </label>
+            <button type="submit" id="cs-submit" class="cs-btn">${esc(thm.buttonText || "Spin the wheel")}</button>
+          </form>
+        </div>
+      </div>`;
 
-    if (errBox) {
-      errBox.style.display = "none";
-      errBox.innerText = "";
+    if (inline) {
+      root.innerHTML = card;
+    } else {
+      const mode = /^SLIDE_?IN$/.test(cData.type) ? "cs-slidein" : "cs-popup";
+      const icon = thm.launcherSvg ? `<span>${thm.launcherSvg}</span>` : "";
+      root.innerHTML = `
+        <div id="cs-overlay" class="cs-overlay ${mode}">${card}</div>
+        <button id="cs-launcher" type="button" class="cs-launcher${thm.launcherPosition === "right" ? " cs-right" : ""}" ${hasSpun ? "hidden" : ""}>${icon}${esc(thm.floatingLauncherText || "Spin to win")}</button>`;
+
+      const overlay = document.getElementById("cs-overlay");
+      document.getElementById("cs-close").addEventListener("click", hidePopup);
+      overlay.addEventListener("click", (e) => {
+        if (e.target === overlay) hidePopup();
+      });
+      overlay.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") hidePopup();
+      });
+      document.getElementById("cs-launcher").addEventListener("click", showPopup);
     }
 
+    document.getElementById("cs-form").addEventListener("submit", onSpin);
+  }
+
+  /* ---------- Spin ---------- */
+
+  function onSpin(e) {
+    e.preventDefault();
+    if (hasSpun) return;
+
+    const btn = document.getElementById("cs-submit");
+    const errBox = document.getElementById("cs-error");
+    const btnText = btn.textContent;
+    const phone = document.getElementById("cs-phone");
+    const fail = (message) => {
+      errBox.textContent = message;
+      errBox.hidden = false;
+      btn.disabled = false;
+      btn.textContent = btnText;
+    };
+
+    errBox.hidden = true;
     btn.disabled = true;
-    btn.innerText = "Spinning...";
+    btn.textContent = "Spinning…";
 
-    const s = cData.shopDomain || (document.getElementById("convert-spin-root")?.getAttribute("data-shop")) || window.location.hostname;
-    const ep = `${window.location.origin}/apps/convert-spin/spin`;
+    if (preview) {
+      spinTo({ winningIndex: 0, segmentLabel: cData.segments[0].label, discountCode: "PREVIEW" });
+      return;
+    }
 
-    fetch(ep, {
+    fetch(`${API}/spin`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        shopDomain: s,
+        shopDomain: shopDomain(),
         campaignId: cData.id,
-        email: eIn ? eIn.value : "",
-        phone: pIn ? pIn.value : "",
+        email: document.getElementById("cs-email").value,
+        phone: phone ? phone.value : "",
         sessionHash: getSessionHash(),
         deviceType: window.innerWidth < 768 ? "mobile" : "desktop",
       }),
@@ -293,85 +361,63 @@
       .then((r) => r.json())
       .then((res) => {
         if (!res || !res.success) {
-          const errMsg = (res && res.error) || "Unable to spin right now. Please try again.";
-          if (errBox) {
-            errBox.innerText = errMsg;
-            errBox.style.display = "block";
-          } else {
-            alert(errMsg);
-          }
-          btn.disabled = false;
-          btn.innerText = origBtnText;
+          fail((res && res.error) || "Unable to spin right now. Please try again.");
           return;
         }
-
         hasSpun = true;
-        const lBtn = document.getElementById("cs-launcher-btn");
-        if (lBtn) lBtn.style.display = "none";
+        const launcher = document.getElementById("cs-launcher");
+        if (launcher) launcher.hidden = true;
 
-        const mins = cData.triggers && typeof cData.triggers.recurrenceInterval === "number"
-          ? cData.triggers.recurrenceInterval
-          : 15;
-        setStorage(`cs_claimed_time_${cData.id}`, (Date.now() + mins * 6e4).toString());
-
-        const wSvg = document.getElementById("cs-svg-wheel");
-        if (wSvg && typeof res.winningIndex === "number" && cData.segments) {
-          const sa = 360 / cData.segments.length;
-          const sc = res.winningIndex * sa + sa / 2;
-          wSvg.style.transform = `rotate(${1800 + (360 - sc)}deg)`;
-        }
-
-        setTimeout(() => renderWin(res), 4500);
+        const trg = cData.triggers || {};
+        const mins = typeof trg.recurrenceInterval === "number" ? trg.recurrenceInterval : 15;
+        storage("setItem", `cs_claimed_time_${cData.id}`, String(Date.now() + mins * 6e4));
+        spinTo(res);
       })
       .catch((err) => {
         console.error("[CS] Spin error", err);
-        if (errBox) {
-          errBox.innerText = "Network error. Please try again.";
-          errBox.style.display = "block";
-        }
-        btn.disabled = false;
-        btn.innerText = origBtnText;
+        fail("Network error. Please try again.");
       });
+  }
+
+  function spinTo(res) {
+    const step = 360 / cData.segments.length;
+    // The pointer sits on the right, a quarter turn from the top.
+    const turn = 1800 + 90 - (res.winningIndex + 0.5) * step;
+    document.getElementById("cs-spinner").style.transform = `rotate(${turn}deg)`;
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    setTimeout(() => renderWin(res), still ? 400 : 4700);
   }
 
   function renderWin(res) {
-    const col = document.getElementById("cs-content-col");
+    const col = document.getElementById("cs-content");
     if (!col) return;
 
-    const isLoss = res.discountType === "TRY_AGAIN" || !res.discountCode;
-    if (isLoss) {
-      col.innerHTML = `
-        <div class="cs-win-card">
-          <h2 class="cs-title">Better Luck Next Time!</h2>
-          <p class="cs-subtitle">Thank you for playing!</p>
-        </div>`;
-    } else {
-      col.innerHTML = `
-        <div class="cs-win-card">
-          <h2 class="cs-title">🎉 Congratulations!</h2>
-          <p class="cs-subtitle">You won: <strong>${esc(res.segmentLabel)}</strong></p>
-          <div class="cs-win-code-box" id="cs-code-text">${esc(res.discountCode)}</div>
-          <button class="cs-copy-btn" id="cs-copy-btn">Copy & Apply Discount</button>
-        </div>`;
-
-      document.getElementById("cs-copy-btn").addEventListener("click", () => {
-        try {
-          navigator.clipboard.writeText(res.discountCode);
-        } catch (e) {}
-        document.getElementById("cs-copy-btn").innerText = "✓ Copied!";
-        window.location.href = `/discount/${encodeURIComponent(res.discountCode)}`;
-      });
+    if (res.discountType === "TRY_AGAIN" || !res.discountCode) {
+      col.innerHTML = `<h2 class="cs-title" id="cs-title">No win this time</h2><p class="cs-subtitle">Thank you for playing.</p>`;
+      return;
     }
+
+    col.innerHTML = `
+      <h2 class="cs-title" id="cs-title">You won ${esc(res.segmentLabel)}</h2>
+      <p class="cs-subtitle">Use this code at checkout.</p>
+      <div class="cs-code">${esc(res.discountCode)}</div>
+      <button type="button" class="cs-btn" id="cs-copy">Copy and apply discount</button>`;
+
+    document.getElementById("cs-copy").addEventListener("click", (e) => {
+      if (preview) return;
+      try {
+        navigator.clipboard.writeText(res.discountCode);
+      } catch (err) {}
+      e.target.textContent = "Copied";
+      window.location.href = `/discount/${encodeURIComponent(res.discountCode)}`;
+    });
   }
 
   function esc(s) {
-    return s
-      ? String(s)
-          .replace(/&/g, "&amp;")
-          .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;")
-      : "";
+    return String(s === undefined || s === null ? "" : s).replace(
+      /[&<>"']/g,
+      (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+    );
   }
 
   if (document.readyState === "loading") {

@@ -47,6 +47,7 @@ model Shop {
   sendgridApiKey              String?
   contactEmail                String?
   lastWarningEmailSent        String?         @default("NONE") // NONE, WARN_80, PAUSED_100
+  uninstalledAt               DateTime? // set by the app/uninstalled webhook, cleared on reinstall
   createdAt                   DateTime        @default(now())
   updatedAt                   DateTime        @updatedAt
 
@@ -146,4 +147,35 @@ model ImpressionLog {
 
   @@index([shopId, timestamp])
   @@index([timestamp])
+}
+
+// Survives the Shop row, which Shopify asks us to delete 48 hours after an uninstall.
+// Holds no contact details or customer data.
+model UninstallRecord {
+  id            String   @id @default(uuid())
+  shopifyDomain String
+  installedAt   DateTime
+  uninstalledAt DateTime @default(now())
+
+  @@index([shopifyDomain, uninstalledAt])
+}
+
+model EmailLog {
+  id            String    @id @default(uuid())
+  shopDomain    String
+  recipient     String
+  template      String
+  subject       String
+  error         String? // set when the mail server refused the email
+  sentAt        DateTime  @default(now())
+  deliveredAt   DateTime?
+  openedAt      DateTime?
+  openCount     Int       @default(0)
+  clickedAt     DateTime?
+  bouncedAt     DateTime?
+  bounceReason  String?
+  complainedAt  DateTime?
+
+  @@index([sentAt])
+  @@index([shopDomain])
 }

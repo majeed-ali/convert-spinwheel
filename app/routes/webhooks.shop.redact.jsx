@@ -15,17 +15,8 @@ export const action = async ({ request }) => {
 
   try {
     if (shopDomain) {
-      const dbShop = await prisma.shop.findFirst({
-        where: {
-          OR: [
-            { shopifyDomain: shopDomain },
-            { shopifyDomain: { contains: shopDomain } },
-          ],
-        },
-      });
-      if (dbShop) {
-        await prisma.shop.delete({ where: { id: dbShop.id } });
-      }
+      await prisma.shop.deleteMany({ where: { shopifyDomain: shopDomain } });
+      await prisma.emailLog.deleteMany({ where: { shopDomain } });
     }
   } catch (error) {
     console.error("[GDPR Webhook] Redact shop error:", error);

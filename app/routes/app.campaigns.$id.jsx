@@ -2,12 +2,12 @@ import { useState } from "react";
 import { useLoaderData, useSubmit, useNavigate, redirect } from "react-router";
 import {
   Page,
-  Layout,
   Card,
   Tabs,
   TextField,
   Select,
   Checkbox,
+  RangeSlider,
   Button,
   Banner,
   BlockStack,
@@ -19,7 +19,9 @@ import {
 } from "@shopify/polaris";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
-import { getOrInitShop } from "../services/billing.server";
+import { DEFAULT_THEME, LEGACY_COLORS, MATCH_STORE, sliceColor } from "../services/wheel-designs";
+import PopupPreview from "../components/popup-preview";
+import { ColorField, DesignPicker } from "../components/design-fields";
 
 function parseJsonField(value, fallback) {
   if (typeof value !== "string") {
@@ -37,51 +39,8 @@ export const loader = async ({ request, params }) => {
   const { session } = await authenticate.admin(request);
   const { id } = params;
 
-  if (id === "new") {
-    const shop = await getOrInitShop(session.shop, session.accessToken);
-    const newCampaign = await prisma.campaign.create({
-      data: {
-        shopId: shop.id,
-        name: `Spin Wheel Campaign #${Math.floor(100 + Math.random() * 900)}`,
-        type: "POPUP",
-        status: "ACTIVE",
-        isABTest: false,
-        triggers: JSON.stringify({
-          exitIntent: true,
-          scrollDepth: 50,
-          timeDelay: 5,
-          pageUrlRules: [],
-          cartValueMin: 0,
-        }),
-        themeSettings: JSON.stringify({
-          title: "Spin & Win Exclusive Discount!",
-          subtitle: "Enter your email for a chance to win up to 20% off!",
-          buttonText: "Spin The Wheel Now",
-          floatingLauncherText: "🎁 Spin to Win!",
-          primaryColor: "#4F46E5",
-          backgroundColor: "#FFFFFF",
-          textColor: "#1F2937",
-          requirePhone: false,
-          gdprNotice: "By spinning, you agree to receive marketing updates.",
-        }),
-        segments: {
-          create: [
-            { label: "10% OFF", discountType: "PERCENTAGE", discountValue: "10", customCode: "", winProbability: 35, hexColor: "#EF4444", position: 0 },
-            { label: "15% OFF", discountType: "PERCENTAGE", discountValue: "15", customCode: "", winProbability: 25, hexColor: "#3B82F6", position: 1 },
-            { label: "$5 OFF", discountType: "FIXED_AMOUNT", discountValue: "5", customCode: "", winProbability: 20, hexColor: "#10B981", position: 2 },
-            { label: "FREE SHIPPING", discountType: "FREE_SHIPPING", discountValue: "0", customCode: "", winProbability: 10, hexColor: "#F59E0B", position: 3 },
-            { label: "20% OFF", discountType: "PERCENTAGE", discountValue: "20", customCode: "", winProbability: 5, hexColor: "#8B5CF6", position: 4 },
-            { label: "TRY AGAIN", discountType: "TRY_AGAIN", discountValue: "0", customCode: "", winProbability: 5, hexColor: "#6B7280", position: 5 },
-          ],
-        },
-      },
-    });
-
-    return redirect(`/app/campaigns/${newCampaign.id}`);
-  }
-
-  const campaign = await prisma.campaign.findUnique({
-    where: { id },
+  const campaign = await prisma.campaign.findFirst({
+    where: { id, shop: { shopifyDomain: session.shop } },
     include: {
       segments: {
         orderBy: { position: "asc" },
@@ -103,6 +62,12 @@ export const action = async ({ request, params }) => {
   const { session } = await authenticate.admin(request);
   const { id } = params;
   const formData = await request.formData();
+
+  const owned = await prisma.campaign.findFirst({
+    where: { id, shop: { shopifyDomain: session.shop } },
+    select: { id: true },
+  });
+  if (!owned) throw new Response("Campaign Not Found", { status: 404 });
 
   const name = formData.get("name");
   const type = formData.get("type");
@@ -143,86 +108,6 @@ export const action = async ({ request, params }) => {
   return Response.json({ success: true, message: "Campaign saved successfully!" });
 };
 
-// SVG Wheel Renderer Helper Component
-function SvgWheelPreview({ segments, primaryColor = "#4F46E5" }) {
-  const numSlices = segments.length || 1;
-  const sliceAngle = 360 / numSlices;
-  const radius = 140;
-  const center = 150;
-
-  return (
-    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", position: "relative" }}>
-      <div style={{ position: "relative", width: "300px", height: "300px" }}>
-        {/* Pointer Pin */}
-        <div
-          style={{
-            position: "absolute",
-            top: "-10px",
-            left: "50%",
-            transform: "translateX(-50%)",
-            width: "0",
-            height: "0",
-            borderLeft: "15px solid transparent",
-            borderRight: "15px solid transparent",
-            borderTop: "25px solid #EF4444",
-            zIndex: 10,
-            filter: "drop-shadow(0 2px 4px rgba(0,0,0,0.3))",
-          }}
-        />
-
-        <svg width="300" height="300" viewBox="0 0 300 300">
-          <circle cx={center} cy={center} r={radius + 5} fill="#1E293B" stroke="#F59E0B" strokeWidth="6" />
-          {segments.map((seg, idx) => {
-            const startDeg = idx * sliceAngle - 90;
-            const endDeg = (idx + 1) * sliceAngle - 90;
-
-            const startRad = (startDeg * Math.PI) / 180;
-            const endRad = (endDeg * Math.PI) / 180;
-
-            const x1 = center + radius * Math.cos(startRad);
-            const y1 = center + radius * Math.sin(startRad);
-            const x2 = center + radius * Math.cos(endRad);
-            const y2 = center + radius * Math.sin(endRad);
-
-            const largeArc = sliceAngle > 180 ? 1 : 0;
-            const pathData = `M ${center} ${center} L ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2} Z`;
-
-            // Text position
-            const textAngle = startDeg + sliceAngle / 2;
-            const textRad = (textAngle * Math.PI) / 180;
-            const textR = radius * 0.65;
-            const textX = center + textR * Math.cos(textRad);
-            const textY = center + textR * Math.sin(textRad);
-
-            return (
-              <g key={idx}>
-                <path d={pathData} fill={seg.hexColor || "#3B82F6"} stroke="#FFFFFF" strokeWidth="2" />
-                <text
-                  x={textX}
-                  y={textY}
-                  fill="#FFFFFF"
-                  fontSize="12"
-                  fontWeight="bold"
-                  textAnchor="middle"
-                  dominantBaseline="middle"
-                  transform={`rotate(${textAngle + 90}, ${textX}, ${textY})`}
-                >
-                  {seg.label}
-                </text>
-              </g>
-            );
-          })}
-          {/* Wheel Center Button */}
-          <circle cx={center} cy={center} r="25" fill="#FFFFFF" stroke={primaryColor} strokeWidth="4" />
-          <text x={center} y={center} fill={primaryColor} fontSize="10" fontWeight="bold" textAnchor="middle" dominantBaseline="middle">
-            SPIN
-          </text>
-        </svg>
-      </div>
-    </div>
-  );
-}
-
 export default function VisualWheelBuilder() {
   const { campaign, triggers: initialTriggers, themeSettings: initialTheme } = useLoaderData();
   const submit = useSubmit();
@@ -257,16 +142,19 @@ export default function VisualWheelBuilder() {
 
   // Appearance Settings
   const [theme, setTheme] = useState({
-    title: initialTheme.title ?? "Spin & Win Exclusive Discount!",
-    subtitle: initialTheme.subtitle ?? "Enter your email for a chance to win up to 20% off!",
-    buttonText: initialTheme.buttonText ?? "Spin The Wheel Now",
-    floatingLauncherText: initialTheme.floatingLauncherText ?? "🎁 Spin to Win!",
-    launcherSvg: initialTheme.launcherSvg ?? "",
-    primaryColor: initialTheme.primaryColor ?? "#4F46E5",
-    backgroundColor: initialTheme.backgroundColor ?? "#FFFFFF",
-    requirePhone: initialTheme.requirePhone ?? false,
-    gdprNotice: initialTheme.gdprNotice ?? "By spinning, you agree to receive marketing updates.",
+    ...DEFAULT_THEME,
+    ...(initialTheme.design ? {} : LEGACY_COLORS),
+    ...initialTheme,
   });
+  const updateTheme = (changes) => setTheme((current) => ({ ...current, ...changes }));
+  const matchesStore = theme.design === MATCH_STORE;
+
+  const handleDesign = (key, colors) => {
+    updateTheme({ design: key, ...colors });
+    if (key !== MATCH_STORE) {
+      setSegments((current) => current.map((seg, idx) => ({ ...seg, hexColor: sliceColor(key, idx) })));
+    }
+  };
 
   // Total probability check
   const totalProbability = segments.reduce((sum, s) => sum + (parseFloat(s.winProbability) || 0), 0);
@@ -274,8 +162,6 @@ export default function VisualWheelBuilder() {
 
   const handleAddSegment = () => {
     if (segments.length >= 12) return;
-    const colors = ["#EF4444", "#3B82F6", "#10B981", "#F59E0B", "#8B5CF6", "#EC4899", "#14B8A6"];
-    const randomColor = colors[segments.length % colors.length];
     setSegments([
       ...segments,
       {
@@ -284,7 +170,7 @@ export default function VisualWheelBuilder() {
         discountValue: "10",
         customCode: "",
         winProbability: 0,
-        hexColor: randomColor,
+        hexColor: sliceColor(theme.design, segments.length),
       },
     ]);
   };
@@ -315,11 +201,13 @@ export default function VisualWheelBuilder() {
   const tabs = [
     { id: "slices", content: "Wheel Slices & Coupon Codes (4-12)" },
     { id: "triggers", content: "Smart Triggers & Rules" },
-    { id: "appearance", content: "Design & Copy" },
+    { id: "appearance", content: "Design" },
+    { id: "copy", content: "Text" },
   ];
 
   return (
     <Page
+      fullWidth
       title={`Visual Wheel Builder: ${name}`}
       backAction={{ content: "Campaigns", onAction: () => navigate("/app/campaigns") }}
       primaryAction={{
@@ -337,30 +225,21 @@ export default function VisualWheelBuilder() {
           </Banner>
         )}
 
-        <Layout>
-          {/* Left Column: Live Interactive Wheel Preview */}
-          <Layout.Section variant="oneThird">
-            <Card padding="500">
-              <BlockStack gap="400" align="center">
-                <Text variant="headingMd" as="h2">Live Interactive Preview</Text>
-                <SvgWheelPreview segments={segments} primaryColor={theme.primaryColor} />
-
-                <Box padding="300" background="bg-surface-secondary" borderRadius="200" width="100%">
-                  <BlockStack gap="200">
-                    <Text variant="headingSm">{theme.title}</Text>
-                    <Text variant="bodySm" tone="subdued">{theme.subtitle}</Text>
-                    <InlineStack gap="200">
-                      <Badge tone={type === "EMBED" ? "attention" : "info"}>{type}</Badge>
-                      <Badge tone={status === "ACTIVE" ? "success" : "subdued"}>{status}</Badge>
-                    </InlineStack>
-                  </BlockStack>
-                </Box>
-              </BlockStack>
+        <div className="cs-editor">
+          <style>{`
+            .cs-editor { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+            @media (min-width: 1000px) {
+              .cs-editor { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+              .cs-editor-preview { position: sticky; top: 16px; }
+            }
+          `}</style>
+          <div className="cs-editor-preview">
+            <Card>
+              <PopupPreview type={type} theme={theme} segments={segments} />
             </Card>
-          </Layout.Section>
+          </div>
 
-          {/* Right Column: Settings Tabs */}
-          <Layout.Section variant="twoThirds">
+          <div>
             <Card padding="0">
               <Tabs tabs={tabs} selected={selectedTab} onSelect={setSelectedTab}>
                 <Box padding="500">
@@ -442,11 +321,12 @@ export default function VisualWheelBuilder() {
                               </Grid.Cell>
 
                               <Grid.Cell columnSpan={{ xs: 6, sm: 6, md: 6, lg: 6, xl: 6 }}>
-                                <TextField
-                                  label="Color (Hex)"
+                                <ColorField
+                                  label="Color"
                                   value={seg.hexColor}
                                   onChange={(val) => handleSegmentChange(idx, "hexColor", val)}
-                                  autoComplete="off"
+                                  disabled={matchesStore}
+                                  helpText={matchesStore ? "Taken from your store's theme" : undefined}
                                 />
                               </Grid.Cell>
                             </Grid>
@@ -509,20 +389,79 @@ export default function VisualWheelBuilder() {
                   )}
 
                   {selectedTab === 2 && (
+                    <BlockStack gap="500">
+                      <BlockStack gap="300">
+                        <Text variant="headingMd" as="h2">Choose a design</Text>
+                        <DesignPicker value={theme.design} onChange={handleDesign} />
+                        {matchesStore && (
+                          <Text as="p" tone="subdued">
+                            The popup takes its colors and fonts from your theme when it opens on your store. The preview uses plain black and white.
+                          </Text>
+                        )}
+                      </BlockStack>
+
+                      <BlockStack gap="300">
+                        <Text variant="headingMd" as="h2">Customize</Text>
+                        {!matchesStore && (
+                          <div style={{ display: "grid", gap: "12px", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
+                            <ColorField label="Background" value={theme.backgroundColor} onChange={(val) => updateTheme({ backgroundColor: val })} />
+                            <ColorField label="Text" value={theme.textColor} onChange={(val) => updateTheme({ textColor: val })} />
+                            <ColorField label="Buttons" value={theme.primaryColor} onChange={(val) => updateTheme({ primaryColor: val })} />
+                            <ColorField label="Wheel border" value={theme.rimColor} onChange={(val) => updateTheme({ rimColor: val })} />
+                          </div>
+                        )}
+                        <RangeSlider
+                          label="Corner rounding"
+                          min={0}
+                          max={24}
+                          value={theme.cornerRadius}
+                          onChange={(val) => updateTheme({ cornerRadius: val })}
+                          suffix={theme.cornerRadius === 0 ? "Sharp" : `${theme.cornerRadius}px`}
+                        />
+                        <RangeSlider
+                          label="Darkness behind the popup"
+                          min={0}
+                          max={95}
+                          step={5}
+                          value={theme.overlayOpacity}
+                          onChange={(val) => updateTheme({ overlayOpacity: val })}
+                          suffix={`${theme.overlayOpacity}%`}
+                        />
+                        <Select
+                          label="Font"
+                          options={[
+                            { label: "Same as my store", value: "store" },
+                            { label: "Sans serif (Helvetica)", value: "sans" },
+                            { label: "Serif (Georgia)", value: "serif" },
+                          ]}
+                          value={theme.font}
+                          onChange={(val) => updateTheme({ font: val })}
+                        />
+                        <Select
+                          label="Floating button position"
+                          options={[
+                            { label: "Bottom left", value: "left" },
+                            { label: "Bottom right", value: "right" },
+                          ]}
+                          value={theme.launcherPosition}
+                          onChange={(val) => updateTheme({ launcherPosition: val })}
+                        />
+                        <Select
+                          label="Display Mode"
+                          options={[
+                            { label: "Center Overlay Modal Pop-Up", value: "POPUP" },
+                            { label: "Embedded Inline Wheel (App Block)", value: "EMBED" },
+                            { label: "Slide-In Side Drawer (Half-Screen Left-to-Right)", value: "SLIDE_IN" },
+                          ]}
+                          value={type}
+                          onChange={setType}
+                        />
+                      </BlockStack>
+                    </BlockStack>
+                  )}
+
+                  {selectedTab === 3 && (
                     <BlockStack gap="400">
-                      <Text variant="headingMd">Appearance & Content Settings</Text>
-
-                      <Select
-                        label="Display Mode"
-                        options={[
-                          { label: "Center Overlay Modal Pop-Up", value: "POPUP" },
-                          { label: "Embedded Inline Wheel (App Block)", value: "EMBED" },
-                          { label: "Slide-In Side Drawer (Half-Screen Left-to-Right)", value: "SLIDE_IN" },
-                        ]}
-                        value={type}
-                        onChange={setType}
-                      />
-
                       <TextField
                         label="Campaign Title"
                         value={theme.title}
@@ -552,19 +491,19 @@ export default function VisualWheelBuilder() {
                       />
 
                       <TextField
+                        label="Consent Text"
+                        value={theme.gdprNotice}
+                        onChange={(val) => setTheme({ ...theme, gdprNotice: val })}
+                        autoComplete="off"
+                      />
+
+                      <TextField
                         label="Custom Launcher Icon SVG Code (Optional)"
                         value={theme.launcherSvg || ""}
                         onChange={(val) => setTheme({ ...theme, launcherSvg: val })}
                         placeholder='<svg viewBox="0 0 24 24" width="20" height="20">...</svg>'
                         helpText="Paste your own custom SVG code here to display your custom icon on the floating launcher button."
                         multiline={3}
-                        autoComplete="off"
-                      />
-
-                      <TextField
-                        label="Primary Color (Hex)"
-                        value={theme.primaryColor}
-                        onChange={(val) => setTheme({ ...theme, primaryColor: val })}
                         autoComplete="off"
                       />
 
@@ -578,8 +517,8 @@ export default function VisualWheelBuilder() {
                 </Box>
               </Tabs>
             </Card>
-          </Layout.Section>
-        </Layout>
+          </div>
+        </div>
       </BlockStack>
     </Page>
   );

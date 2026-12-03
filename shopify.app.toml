@@ -60,7 +60,7 @@ redirect_urls = [
 ]
 
 [app_proxy]
-url = "/api/public"
+url = "https://spinwheel.app.sirpisoftwares.com/api/public"
 subpath = "convert-spin"
 prefix = "apps"
 

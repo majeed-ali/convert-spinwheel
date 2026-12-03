@@ -6,7 +6,7 @@ export const meta = () => [
   { title: "ConvertSpin: Spin Wheel Popup for Shopify" },
   {
     name: "description",
-    content: "Spin-to-win popup for Shopify that captures emails and gives every winner a unique discount code.",
+    content: "Spin-to-win popup for Shopify that captures emails and gives winners a Shopify discount code.",
   },
 ];
 
@@ -29,7 +29,7 @@ export default function App() {
         <h1 className={styles.heading}>ConvertSpin: Spin Wheel Popup for Shopify</h1>
         <p className={styles.text}>
           Turn store visitors into subscribers with a spin-to-win popup. Visitors enter their email for a chance
-          to win a discount, and every winner gets a unique Shopify discount code.
+          to win a discount, and winners get a Shopify discount code.
         </p>
         {showForm && (
           <Form className={styles.form} method="post" action="/auth/login">
@@ -49,8 +49,8 @@ export default function App() {
             wheel appears: on exit intent, after scrolling, after a time delay or above a minimum cart value.
           </li>
           <li>
-            <strong>Real discount codes</strong>. Each winner receives a unique Shopify discount code, so offers
-            can't be shared or reused.
+            <strong>Real discount codes</strong>. Give each winner a unique, single-use Shopify code, or use
+            your own code.
           </li>
           <li>
             <strong>Leads where you need them</strong>. Capture emails and optional phone numbers, export them as
