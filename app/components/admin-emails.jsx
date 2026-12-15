@@ -1,6 +1,6 @@
-import { useState } from "react";
-import { Form } from "react-router";
-import { EMAIL_TEMPLATES } from "../services/email-templates";
+import { useEffect, useState } from "react";
+import { Form, useRevalidator } from "react-router";
+import { BUTTON_LINKS, EMAIL_TEMPLATES, renderEmail } from "../services/email-templates";
 
 const STATUS = {
   Failed: "#F87171",
@@ -25,11 +25,191 @@ export function emailStatus(log) {
 const panel = { backgroundColor: "#1E293B", border: "1px solid #334155", borderRadius: "16px", padding: "24px", marginBottom: "24px" };
 const heading = { fontSize: "18px", fontWeight: "700", margin: "0 0 4px 0", color: "#FFFFFF" };
 const hint = { fontSize: "13px", color: "#94A3B8", margin: "0 0 20px 0", lineHeight: 1.6 };
-const field = { backgroundColor: "#0F172A", color: "#F8FAFC", border: "1px solid #475569", borderRadius: "8px", padding: "9px 12px", fontSize: "13px" };
+const field = { boxSizing: "border-box", backgroundColor: "#0F172A", color: "#F8FAFC", border: "1px solid #475569", borderRadius: "8px", padding: "9px 12px", fontSize: "13px" };
 const cell = { padding: "12px 16px", verticalAlign: "top" };
 const when = (value) => (value ? new Date(value).toLocaleString() : "");
 
-export default function AdminEmails({ emailLogs, emailFrom, bounceTracking, result, pendingAction }) {
+const label = { display: "block", fontSize: "13px", fontWeight: "600", color: "#CBD5E1", margin: "14px 0 6px" };
+
+function Composer({ audiences, audienceCounts, broadcast, result, pendingAction }) {
+  const [draft, setDraft] = useState({
+    audience: "free",
+    subject: "",
+    heading: "",
+    message: "",
+    buttonLink: "app",
+    buttonLabel: BUTTON_LINKS.app.label,
+    buttonUrl: "",
+  });
+  const set = (changes) => setDraft((current) => ({ ...current, ...changes }));
+  const revalidator = useRevalidator();
+
+  // Refresh the progress while the email is going out.
+  useEffect(() => {
+    if (!broadcast?.running) return undefined;
+    const timer = setInterval(() => revalidator.revalidate(), 3000);
+    return () => clearInterval(timer);
+  }, [broadcast?.running, revalidator]);
+
+  const buttonLink = draft.buttonLink === "custom" ? draft.buttonUrl : draft.buttonLink === "none" ? "" : draft.buttonLink;
+  const preview = renderEmail("broadcast", {
+    shopDomain: "your-store.myshopify.com",
+    subject: draft.subject || "Your subject",
+    heading: draft.heading,
+    message: draft.message || "Your message appears here. Leave a blank line to start a new paragraph.",
+    buttonLabel: draft.buttonLabel,
+    buttonLink: buttonLink || "",
+    unsubscribeUrl: "#",
+  }).html;
+  const recipients = audienceCounts[draft.audience] || 0;
+  const busy = Boolean(pendingAction) || Boolean(broadcast?.running);
+  const fields = Object.entries(draft).map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />);
+
+  return (
+    <div style={panel}>
+      <h2 style={heading}>Send an email to your stores</h2>
+      <p style={hint}>
+        For offers and news. Each email names the store it goes to and has an unsubscribe link; stores that unsubscribed are left out.
+        It goes to the contact email of each store, one at a time.
+      </p>
+      <div style={{ display: "flex", gap: "24px", flexWrap: "wrap", alignItems: "flex-start" }}>
+        <div style={{ flex: "1 1 320px", maxWidth: "460px" }}>
+          <label style={{ ...label, marginTop: 0 }} htmlFor="cs-audience">Send to</label>
+          <select id="cs-audience" value={draft.audience} onChange={(e) => set({ audience: e.target.value })} style={{ ...field, width: "100%" }}>
+            {Object.entries(audiences).map(([key, name]) => (
+              <option key={key} value={key}>
+                {name} ({audienceCounts[key] || 0})
+              </option>
+            ))}
+          </select>
+
+          <label style={label} htmlFor="cs-subject">Subject</label>
+          <input id="cs-subject" value={draft.subject} maxLength={150} onChange={(e) => set({ subject: e.target.value })} style={{ ...field, width: "100%" }} />
+
+          <label style={label} htmlFor="cs-heading">Heading (optional, the subject is used if empty)</label>
+          <input id="cs-heading" value={draft.heading} maxLength={150} onChange={(e) => set({ heading: e.target.value })} style={{ ...field, width: "100%" }} />
+
+          <label style={label} htmlFor="cs-message">Message</label>
+          <textarea
+            id="cs-message"
+            rows={8}
+            value={draft.message}
+            maxLength={5000}
+            onChange={(e) => set({ message: e.target.value })}
+            style={{ ...field, width: "100%", resize: "vertical", lineHeight: 1.5, fontFamily: "inherit" }}
+          />
+
+          <label style={label} htmlFor="cs-button">Button</label>
+          <div style={{ display: "flex", gap: "8px" }}>
+            <select
+              id="cs-button"
+              value={draft.buttonLink}
+              onChange={(e) => {
+                const link = e.target.value;
+                set({ buttonLink: link, buttonLabel: BUTTON_LINKS[link]?.label || (link === "none" ? "" : draft.buttonLabel) });
+              }}
+              style={{ ...field, flex: "1 1 50%", minWidth: 0 }}
+            >
+              {Object.entries(BUTTON_LINKS).map(([key, link]) => (
+                <option key={key} value={key}>
+                  {link.label} (in their admin)
+                </option>
+              ))}
+              <option value="custom">Link to a web address</option>
+              <option value="none">No button</option>
+            </select>
+            {draft.buttonLink !== "none" && (
+              <input
+                aria-label="Button text"
+                value={draft.buttonLabel}
+                maxLength={40}
+                onChange={(e) => set({ buttonLabel: e.target.value })}
+                style={{ ...field, flex: "1 1 50%", minWidth: 0 }}
+              />
+            )}
+          </div>
+          {draft.buttonLink === "custom" && (
+            <input
+              aria-label="Button web address"
+              placeholder="https://"
+              value={draft.buttonUrl}
+              onChange={(e) => set({ buttonUrl: e.target.value })}
+              style={{ ...field, width: "100%", marginTop: "8px" }}
+            />
+          )}
+
+          <Form method="post" style={{ display: "flex", gap: "8px", marginTop: "20px" }}>
+            <input type="hidden" name="actionType" value="sendBroadcastTest" />
+            {fields}
+            <input type="email" name="testEmail" required aria-label="Email address for the test" placeholder="your@email.com" style={{ ...field, flex: 1, minWidth: 0 }} />
+            <button type="submit" disabled={busy} style={{ ...field, backgroundColor: "#334155", fontWeight: "600", cursor: "pointer" }}>
+              {pendingAction === "sendBroadcastTest" ? "Sending…" : "Send test"}
+            </button>
+          </Form>
+
+          <Form method="post" style={{ marginTop: "10px" }}>
+            <input type="hidden" name="actionType" value="sendBroadcast" />
+            {fields}
+            <button
+              type="submit"
+              disabled={busy || recipients === 0}
+              onClick={(e) => {
+                if (!window.confirm(`Send "${draft.subject}" to ${recipients} store(s)? This can't be undone.`)) e.preventDefault();
+              }}
+              style={{
+                ...field,
+                width: "100%",
+                padding: "12px",
+                border: "none",
+                backgroundColor: busy || recipients === 0 ? "#334155" : "#10B981",
+                color: "#FFFFFF",
+                fontSize: "14px",
+                fontWeight: "700",
+                cursor: busy || recipients === 0 ? "not-allowed" : "pointer",
+              }}
+            >
+              {pendingAction === "sendBroadcast" ? "Starting…" : `Send to ${recipients} store(s)`}
+            </button>
+          </Form>
+
+          {result?.message && <div style={{ marginTop: "10px", fontSize: "13px", color: "#34D399" }}>{result.message}</div>}
+          {result?.error && <div style={{ marginTop: "10px", fontSize: "13px", color: "#F87171" }}>{result.error}</div>}
+          {broadcast && (
+            <div style={{ marginTop: "12px", padding: "12px", border: "1px solid #334155", borderRadius: "8px", fontSize: "13px", color: "#CBD5E1" }}>
+              <strong style={{ color: "#F8FAFC" }}>{broadcast.running ? "Sending" : "Last email"}: {broadcast.subject}</strong>
+              <div style={{ marginTop: "4px" }}>
+                {broadcast.audience}: {broadcast.sent} sent
+                {broadcast.failed > 0 && <span style={{ color: "#F87171" }}>, {broadcast.failed} failed</span>} of {broadcast.total}
+                {broadcast.running ? "…" : ""}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div style={{ flex: "2 1 420px", minWidth: 0 }}>
+          <iframe
+            title="Preview of your email"
+            srcDoc={preview}
+            sandbox=""
+            style={{ width: "100%", maxWidth: "640px", height: "620px", border: "1px solid #334155", backgroundColor: "#EFEFEF" }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function AdminEmails({
+  emailLogs,
+  emailFrom,
+  bounceTracking,
+  result,
+  pendingAction,
+  audiences = {},
+  audienceCounts = {},
+  broadcast = null,
+  broadcastResult,
+}) {
   const [template, setTemplate] = useState("capWarning");
   const [width, setWidth] = useState(640);
   const [status, setStatus] = useState("All");
@@ -43,6 +223,8 @@ export default function AdminEmails({ emailLogs, emailFrom, bounceTracking, resu
 
   return (
     <>
+      <Composer audiences={audiences} audienceCounts={audienceCounts} broadcast={broadcast} result={broadcastResult} pendingAction={pendingAction} />
+
       <div style={panel}>
         <h2 style={heading}>Email designs</h2>
         <p style={hint}>

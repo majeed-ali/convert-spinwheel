@@ -9,6 +9,16 @@ const usd = (n) => `$${Number(n || 0).toFixed(2)}`;
 const adminUrl = (shopDomain, path = "") =>
   `https://${shopDomain}/admin/apps/${(typeof process === "undefined" ? "" : process.env.SHOPIFY_API_KEY) || "convertspin"}/app${path}`;
 
+/** Where the button of a custom email can lead. Custom links are kept as typed. */
+export const BUTTON_LINKS = {
+  app: { label: "Open ConvertSpin", path: "" },
+  autoscale: { label: "Turn on Auto-Scale", path: "?upgrade=AUTO" },
+  billing: { label: "Plans and usage", path: "/billing" },
+};
+
+export const buttonHref = (shopDomain, link) =>
+  Object.hasOwn(BUTTON_LINKS, link) ? adminUrl(shopDomain, BUTTON_LINKS[link].path) : link;
+
 // Stores already at the top tier have nothing bigger to move to.
 const canScale = (limit) => limit < AUTO_SCALE_PLAN.monthlyImpressions;
 
@@ -129,6 +139,31 @@ export const EMAIL_TEMPLATES = {
     }),
   },
 
+  broadcast: {
+    name: "Your own message",
+    when: "Written and sent by you from the Send an email panel, to the stores you choose.",
+    sample: {
+      subject: "20% off Auto-Scale this month",
+      heading: "A thank-you from ConvertSpin",
+      message: "Thanks for using ConvertSpin on your store.\n\nThis is where your message appears. Blank lines start new paragraphs.",
+      buttonLabel: "Open ConvertSpin",
+      buttonLink: "app",
+    },
+    build: ({ shopDomain, subject, heading, message = "", buttonLabel, buttonLink }) => ({
+      subject,
+      preheader: String(message).split("\n")[0].slice(0, 120),
+      heading: heading || subject,
+      blocks: [
+        ...String(message)
+          .split(/\n\s*\n/)
+          .map((paragraph) => paragraph.trim())
+          .filter(Boolean)
+          .map((text) => ({ text })),
+        ...(buttonLabel && buttonLink ? [{ button: { label: buttonLabel, url: buttonHref(shopDomain, buttonLink) } }] : []),
+      ],
+    }),
+  },
+
   autoScaleAnnouncement: {
     name: "Auto-Scale announcement",
     when: "Sent once to Free stores, only when you press Send.",
@@ -184,7 +219,9 @@ function usageHtml({ value, limit }) {
 
 function blockHtml(block) {
   if (block.usage) return row(usageHtml(block.usage), "0 40px 28px");
-  if (block.text) return row(`<p style="margin:0;font-size:16px;line-height:25px;">${prose(block.text)}</p>`, "0 40px 20px");
+  if (block.text) {
+    return row(`<p style="margin:0;font-size:16px;line-height:25px;">${prose(block.text).replace(/\n/g, "<br>")}</p>`, "0 40px 20px");
+  }
   if (block.note) return row(`<p style="margin:0;font-size:13px;line-height:20px;color:${MUTED};">${esc(block.note)}</p>`);
   if (block.rows) {
     const rows = block.rows
@@ -220,6 +257,9 @@ function blockText(block) {
 export function renderEmail(templateKey, props, { pixelUrl } = {}) {
   const { subject, preheader, heading, blocks } = EMAIL_TEMPLATES[templateKey].build(props);
   const footer = `You're receiving this because ConvertSpin is installed on ${props.shopDomain}.`;
+  const unsubscribe = props.unsubscribeUrl
+    ? ` <a href="${esc(props.unsubscribeUrl)}" style="color:${MUTED};text-decoration:underline;">Unsubscribe from offers and news</a>`
+    : "";
 
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -241,14 +281,19 @@ export function renderEmail(templateKey, props, { pixelUrl } = {}) {
 </td></tr>
 <tr><td height="36" style="height:36px;line-height:36px;font-size:0;">&nbsp;</td></tr>
 ${blocks.map(blockHtml).join("\n")}
-<tr><td class="cs-pad" style="padding:20px 40px 28px;border-top:1px solid ${LINE};${FONT}font-size:13px;line-height:20px;color:${MUTED};">${prose(footer)} Questions? Reply to this email.</td></tr>
+<tr><td class="cs-pad" style="padding:20px 40px 28px;border-top:1px solid ${LINE};${FONT}font-size:13px;line-height:20px;color:${MUTED};">${prose(footer)} Questions? Reply to this email.${unsubscribe}</td></tr>
 </table>
 </td></tr></table>
 ${pixelUrl ? `<img src="${esc(pixelUrl)}" width="1" height="1" alt="" style="display:block;border:0;">` : ""}
 </body>
 </html>`;
 
-  const text = [heading, ...blocks.map(blockText), `${footer} Questions? Reply to this email.`].join("\n\n");
+  const text = [
+    heading,
+    ...blocks.map(blockText),
+    `${footer} Questions? Reply to this email.`,
+    ...(props.unsubscribeUrl ? [`Unsubscribe from offers and news: ${props.unsubscribeUrl}`] : []),
+  ].join("\n\n");
   return { subject, html, text };
 }
 

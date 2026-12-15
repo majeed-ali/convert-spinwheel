@@ -55,12 +55,20 @@ export const loader = async ({ request }) => {
   const url = new URL(request.url);
   const directUpgradeKey = url.searchParams.get("upgrade")?.toUpperCase();
 
-  // Ask once, on first open (and from the email link), for the Auto-Scale
-  // approval: $0 up front, then billed only as traffic grows. Shown a single
-  // time; merchants who decline stay on the Free plan.
-  const isFirstVisitOnFree = normalizePlanKey(shop.currentPlan) === "FREE" && !shop.billingPromptedAt;
-  if (directUpgradeKey === "AUTO" || (isFirstVisitOnFree && !directUpgradeKey)) {
-    if (!shop.billingPromptedAt) {
+  // Ask for the Auto-Scale approval on first open, from the email link, and once more
+  // after the Free allowance runs out: $0 up front, then billed only as traffic grows.
+  // Merchants who decline stay on the Free plan and are not asked again until the next pause.
+  const onFree = normalizePlanKey(shop.currentPlan) === "FREE";
+  const isFirstVisitOnFree = onFree && !shop.billingPromptedAt;
+  let pausedAt = shop.pausedAt;
+  if (onFree && !pausedAt && (shop.monthlyImpressionsCount || 0) >= getImpressionLimit(shop)) {
+    // Stores that paused before pauses were recorded.
+    pausedAt = new Date();
+    await prisma.shop.update({ where: { id: shop.id }, data: { pausedAt } });
+  }
+  const isNewPause = onFree && pausedAt && (!shop.billingPromptedAt || new Date(shop.billingPromptedAt) < new Date(pausedAt));
+  if (directUpgradeKey === "AUTO" || ((isFirstVisitOnFree || isNewPause) && !directUpgradeKey)) {
+    if (!shop.billingPromptedAt || isNewPause) {
       await prisma.shop.update({ where: { id: shop.id }, data: { billingPromptedAt: new Date() } });
     }
     if (normalizePlanKey(shop.currentPlan) !== "AUTO") {

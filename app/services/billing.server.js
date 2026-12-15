@@ -88,6 +88,7 @@ export async function checkAndResetMonthlyCycle(shop, force = false) {
           billingCycleStartDate: now,
           lastWarningEmailSent: "NONE",
           cycleBilledCents: 0,
+          pausedAt: null,
         },
       });
 
@@ -213,6 +214,7 @@ export async function applyActiveSubscriptions(shop, subs) {
     data.billingCycleStartDate = new Date();
     data.cycleBilledCents = 0;
     data.lastWarningEmailSent = "NONE";
+    data.pausedAt = null;
   }
 
   if (Object.keys(data).length === 0) return shop;
@@ -432,6 +434,16 @@ export async function recordShopImpression(admin, shopifyDomain, campaignId, ses
   const newCount = updatedShop.monthlyImpressionsCount;
   const planKey = normalizePlanKey(updatedShop.currentPlan);
   const planLimit = getImpressionLimit(updatedShop);
+
+  if (newCount >= planLimit && !updatedShop.pausedAt) {
+    // Only the first impression over the limit records the pause.
+    await prisma.shop.updateMany({ where: { id: updatedShop.id, pausedAt: null }, data: { pausedAt: new Date() } });
+  }
+
+  // The email is saved when the merchant opens the app; fetch it now if that never happened.
+  if (!updatedShop.contactEmail && newCount >= Math.floor(planLimit * 0.8)) {
+    updatedShop = await syncShopContactEmail(admin, updatedShop);
+  }
 
   if (planKey === "AUTO" && updatedShop.usageSubscriptionLineItemId) {
     updatedShop = await chargeAutoScaleTierIfNeeded(admin, updatedShop);

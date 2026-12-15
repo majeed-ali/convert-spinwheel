@@ -13,6 +13,18 @@ import { clearAdminCookie, requireAdmin } from "../services/admin-auth.server";
 import { getFromAddress, sendSampleEmail } from "../services/email.server";
 import { EMAIL_TEMPLATES } from "../services/email-templates";
 import AdminEmails from "../components/admin-emails";
+import {
+  AUDIENCES,
+  REMINDER_GAP_DAYS,
+  broadcastStatus,
+  countAudiences,
+  pausedStores,
+  readMessage,
+  remindAllPausedStores,
+  remindPausedStore,
+  sendBroadcastTest,
+  startBroadcast,
+} from "../services/broadcast.server";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -145,6 +157,11 @@ export const loader = async ({ request }) => {
       totalAllTimeImpressions,
       totalLeadsCaptured,
       announcementPending: await countAnnouncementRecipients(),
+      audiences: AUDIENCES,
+      audienceCounts: await countAudiences(),
+      broadcast: broadcastStatus(),
+      paused: Object.fromEntries((await pausedStores()).map(({ shop, lastSent, due }) => [shop.id, { lastSent, due }])),
+      reminderGapDays: REMINDER_GAP_DAYS,
       announcementBatchSize: ANNOUNCEMENT_BATCH_SIZE,
     })
   );
@@ -191,6 +208,30 @@ export const action = async ({ request }) => {
     });
   }
 
+  if (actionType === "sendBroadcastTest" || actionType === "sendBroadcast") {
+    const { message, error } = readMessage(formData);
+    if (error) return Response.json({ broadcast: { error } });
+
+    if (actionType === "sendBroadcastTest") {
+      const to = String(formData.get("testEmail") || "").trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return Response.json({ broadcast: { error: "Enter a valid email address for the test." } });
+      const ok = await sendBroadcastTest(message, to);
+      return Response.json({ broadcast: ok ? { message: `Test sent to ${to}.` } : { error: "The test was not sent. The delivery log shows why." } });
+    }
+
+    const started = await startBroadcast(message);
+    if (started.error) return Response.json({ broadcast: { error: started.error } });
+    return Response.json({ broadcast: { message: `Sending to ${started.total} store(s). Progress shows below.`, sent: true } });
+  }
+
+  if (actionType === "remindPausedStore") {
+    return Response.json({ reminder: await remindPausedStore(String(formData.get("shopId"))) });
+  }
+
+  if (actionType === "remindAllPausedStores") {
+    return Response.json({ reminder: await remindAllPausedStores() });
+  }
+
   if (actionType === "forceResetCycle") {
     const shopId = formData.get("shopId");
     if (shopId) {
@@ -232,6 +273,11 @@ export default function SuperAdminDashboard() {
     totalLeadsCaptured = 0,
     announcementPending = 0,
     announcementBatchSize = 50,
+    audiences = {},
+    audienceCounts = {},
+    broadcast = null,
+    paused = {},
+    reminderGapDays = 3,
   } = useLoaderData() || {};
   const actionData = useActionData();
   const navigation = useNavigation();
@@ -704,6 +750,10 @@ export default function SuperAdminDashboard() {
 
         {activeTab === "emails" && (
           <AdminEmails
+            audiences={audiences}
+            audienceCounts={audienceCounts}
+            broadcast={broadcast}
+            broadcastResult={actionData?.broadcast}
             emailLogs={emailLogs}
             emailFrom={emailFrom}
             bounceTracking={bounceTracking}
@@ -731,6 +781,40 @@ export default function SuperAdminDashboard() {
                 <span style={{ fontSize: "12px", color: "#94A3B8" }}>
                   In use means a visitor saw the wheel in the last 7 days.
                 </span>
+                {(() => {
+                  const pausedIds = Object.keys(paused);
+                  const due = pausedIds.filter((id) => paused[id].due).length;
+                  if (pausedIds.length === 0) return null;
+                  return (
+                    <Form method="post" style={{ marginTop: "12px", display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                      <input type="hidden" name="actionType" value="remindAllPausedStores" />
+                      <button
+                        type="submit"
+                        disabled={Boolean(pendingAction) || due === 0}
+                        onClick={(e) => {
+                          if (!window.confirm(`Email ${due} paused store(s) that their wheel stopped, with a button to turn on Auto-Scale?`)) e.preventDefault();
+                        }}
+                        style={{
+                          backgroundColor: due === 0 ? "#334155" : "rgba(239, 68, 68, 0.15)",
+                          color: due === 0 ? "#94A3B8" : "#F87171",
+                          border: "1px solid rgba(239, 68, 68, 0.4)",
+                          padding: "8px 12px",
+                          borderRadius: "8px",
+                          fontSize: "13px",
+                          fontWeight: "600",
+                          cursor: due === 0 ? "not-allowed" : "pointer",
+                        }}
+                      >
+                        {pendingAction === "remindAllPausedStores" ? "Sending…" : `✉️ Remind ${due} paused store(s)`}
+                      </button>
+                      <span style={{ fontSize: "12px", color: "#94A3B8" }}>
+                        {pausedIds.length} paused with an email address. Stores reminded in the last {reminderGapDays} days are skipped.
+                      </span>
+                    </Form>
+                  );
+                })()}
+                {actionData?.reminder?.message && <div style={{ marginTop: "8px", fontSize: "13px", color: "#34D399" }}>{actionData.reminder.message}</div>}
+                {actionData?.reminder?.error && <div style={{ marginTop: "8px", fontSize: "13px", color: "#F87171" }}>{actionData.reminder.error}</div>}
               </div>
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                 {["ALL", ...Object.keys(STORE_STATUS)].map((key) => (
@@ -868,6 +952,13 @@ export default function SuperAdminDashboard() {
                                   Next tier: {dynamic.dynamicTierName} ({dynamic.targetLimit.toLocaleString()} cap)
                                 </span>
                               )}
+                              {paused[shop.id] && (
+                                <span style={{ fontSize: "11px", color: "#94A3B8" }}>
+                                  {paused[shop.id].lastSent
+                                    ? `Paused email sent ${new Date(paused[shop.id].lastSent).toLocaleDateString()}`
+                                    : "No paused email sent yet"}
+                                </span>
+                              )}
                             </div>
                           </td>
                           <td style={{ padding: "14px 16px" }}>
@@ -950,6 +1041,32 @@ export default function SuperAdminDashboard() {
                           </td>
                           <td style={{ padding: "14px 16px", textAlign: "right" }}>
                             <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", alignItems: "center" }}>
+                              {paused[shop.id] && (
+                                <Form method="post" style={{ display: "inline" }}>
+                                  <input type="hidden" name="actionType" value="remindPausedStore" />
+                                  <input type="hidden" name="shopId" value={shop.id} />
+                                  <button
+                                    type="submit"
+                                    disabled={Boolean(pendingAction)}
+                                    title="Email the store that its wheel is paused, with a button to turn on Auto-Scale"
+                                    onClick={(e) => {
+                                      if (!window.confirm(`Email ${shop.contactEmail} that the wheel on ${shop.shopifyDomain} is paused?`)) e.preventDefault();
+                                    }}
+                                    style={{
+                                      backgroundColor: "rgba(239, 68, 68, 0.15)",
+                                      color: "#F87171",
+                                      border: "1px solid rgba(239, 68, 68, 0.4)",
+                                      padding: "6px 12px",
+                                      borderRadius: "6px",
+                                      fontSize: "12px",
+                                      fontWeight: "600",
+                                      cursor: "pointer",
+                                    }}
+                                  >
+                                    ✉️ Remind
+                                  </button>
+                                </Form>
+                              )}
                               <button
                                 onClick={() => handleViewDomainLeads(shop.shopifyDomain)}
                                 style={{

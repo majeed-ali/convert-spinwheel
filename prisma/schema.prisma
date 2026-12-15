@@ -47,6 +47,8 @@ model Shop {
   sendgridApiKey              String?
   contactEmail                String?
   lastWarningEmailSent        String?         @default("NONE") // NONE, WARN_80, PAUSED_100
+  pausedAt                    DateTime? // when the wheel used up this cycle's impressions; cleared on reset or upgrade
+  marketingOptOutAt           DateTime? // the merchant unsubscribed from offers and news sent from the admin panel
   uninstalledAt               DateTime? // set by the app/uninstalled webhook, cleared on reinstall
   createdAt                   DateTime        @default(now())
   updatedAt                   DateTime        @updatedAt

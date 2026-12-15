@@ -70,8 +70,12 @@ async function deliver(template, { to, ...props }) {
       from: getFromAddress(),
       to,
       ...email,
-      // ZeptoMail returns this reference in its bounce and open webhooks.
-      headers: logId ? { "X-TM-CLIENT-REF": logId } : undefined,
+      headers: {
+        // ZeptoMail returns this reference in its bounce and open webhooks.
+        ...(logId ? { "X-TM-CLIENT-REF": logId } : {}),
+        // Lets mail apps show their own unsubscribe button, which posts to the same link.
+        ...(props.unsubscribeUrl ? { "List-Unsubscribe": `<${props.unsubscribeUrl}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } : {}),
+      },
     });
   } catch (error) {
     console.error(`[ConvertSpin Email] ${template} to ${props.shopDomain} failed:`, error);
@@ -86,6 +90,7 @@ export const sendMonthlyResetEmail = (props) => deliver("monthlyReset", props);
 export const sendSubscriptionUpgradedEmail = (props) => deliver("planActivated", props);
 export const sendAutoScaleTierEmail = (props) => deliver("autoScaleTier", props);
 export const sendAutoScaleAnnouncementEmail = (props) => deliver("autoScaleAnnouncement", props);
+export const sendBroadcastEmail = (props) => deliver("broadcast", props);
 
 export function sendSampleEmail(template, to) {
   return deliver(template, { shopDomain: "your-store.myshopify.com", ...EMAIL_TEMPLATES[template].sample, to });
