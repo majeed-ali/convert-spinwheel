@@ -12,8 +12,8 @@ export const WHEEL_DESIGNS = {
   },
   colorful: {
     name: "Colorful",
-    colors: { backgroundColor: "#FFDD33", textColor: "#17130A", primaryColor: "#17130A", rimColor: "#17130A" },
-    slices: ["#E8372C", "#FFFFFF", "#2456E6", "#FF9EC4", "#0B8457", "#FF8A1F"],
+    colors: { backgroundColor: "#FFFFFF", textColor: "#1C1B2E", primaryColor: "#1C1B2E", rimColor: "#FFFFFF" },
+    slices: ["#FF7A66", "#FFC84A", "#5CCBA8", "#62B6F3", "#AE9BFA", "#FF9EC6"],
   },
   gold: {
     name: "Green and gold",
@@ -57,8 +57,49 @@ export const LEGACY_COLORS = {
   backgroundColor: "#FFFFFF",
   textColor: "#111111",
   primaryColor: "#4F46E5",
-  rimColor: "#111111",
+  rimColor: "#FFFFFF",
 };
+
+// Earlier multicolor looks. Each slice is paired by position with the Colorful slice that replaces it.
+const OLD_LOOKS = [
+  {
+    designs: [undefined, "custom"],
+    colors: { backgroundColor: "#FFFFFF", textColor: "#111111", primaryColor: "#4F46E5", rimColor: "#111111" },
+    slices: ["#EF4444", "#F59E0B", "#10B981", "#3B82F6", "#8B5CF6", "#6B7280"],
+  },
+  {
+    designs: ["colorful"],
+    colors: { backgroundColor: "#FFDD33", textColor: "#17130A", primaryColor: "#17130A", rimColor: "#17130A" },
+    slices: ["#E8372C", "#FF8A1F", "#0B8457", "#2456E6", "#FFFFFF", "#FF9EC4"],
+  },
+];
+
+/**
+ * Shows campaigns still on an old multicolor default in today's Colorful design.
+ * Slices the merchant recolored leave the campaign untouched, and so does any other color they chose.
+ */
+export function refreshOldLook(theme, segments) {
+  const upper = (color) => String(color || "").toUpperCase();
+  const old = OLD_LOOKS.find(
+    (look) => look.designs.includes(theme.design) && segments.length > 0 && segments.every((s) => look.slices.includes(upper(s.hexColor))),
+  );
+  if (!old) return { theme, segments };
+
+  const { colors, slices } = WHEEL_DESIGNS.colorful;
+  const isDefault = (key) => !theme[key] || upper(theme[key]) === old.colors[key];
+  const refreshed = { ...theme, design: "colorful" };
+  // The new text and button colors are only safe on the new background, not on one the merchant chose.
+  if (isDefault("backgroundColor") || upper(theme.backgroundColor) === colors.backgroundColor) {
+    refreshed.backgroundColor = colors.backgroundColor;
+    if (isDefault("textColor")) refreshed.textColor = colors.textColor;
+    if (isDefault("primaryColor")) refreshed.primaryColor = colors.primaryColor;
+  }
+  if (isDefault("rimColor")) refreshed.rimColor = refreshed.backgroundColor;
+  return {
+    theme: refreshed,
+    segments: segments.map((s) => ({ ...s, hexColor: slices[old.slices.indexOf(upper(s.hexColor))] })),
+  };
+}
 
 const DEFAULT_SLICES = [
   ["10% OFF", "PERCENTAGE", "10", 35],

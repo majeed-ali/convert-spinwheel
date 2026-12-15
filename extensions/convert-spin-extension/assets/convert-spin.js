@@ -210,7 +210,7 @@
       const bg = rgb(thm.backgroundColor) || WHITE;
       const text = rgb(thm.textColor) || readable(bg);
       const btn = rgb(thm.primaryColor) || text;
-      look = { bg, text, btn, rim: rgb(thm.rimColor) || text, slices: seg.map((g) => rgb(g.hexColor) || btn) };
+      look = { bg, text, btn, rim: rgb(thm.rimColor) || bg, slices: seg.map((g) => rgb(g.hexColor) || btn) };
     }
 
     const number = (v, fallback) => (v === undefined || v === "" || isNaN(v) ? fallback : Number(v));
@@ -261,14 +261,14 @@
         const label = String(g.label || "");
         const size = Math.min(15, (4 * r) / n, 88 / (Math.max(label.length, 1) * 0.64));
         const [x, y] = at((i + 0.5) * step, r - 22).split(" ");
-        return `<path d="M${c} ${c}L${at(i * step, r)}A${r} ${r} 0 0 1 ${at((i + 1) * step, r)}Z" ${paint(fill)}/>
+        return `<path d="M${c} ${c}L${at(i * step, r)}A${r} ${r} 0 0 1 ${at((i + 1) * step, r)}Z" ${paint(fill, look.bg)} stroke-width="2.5" stroke-linejoin="round"/>
           <text x="${x}" y="${y}" ${paint(readable(fill))} font-size="${size.toFixed(1)}" text-anchor="end" dy=".35em" transform="rotate(${(i + 0.5) * step - 90} ${x} ${y})">${esc(label)}</text>`;
       })
       .join("");
 
     return `<svg viewBox="0 0 300 300" aria-hidden="true">
         <g class="cs-spinner" id="cs-spinner">${slices}
-          <circle cx="${c}" cy="${c}" r="${r + 1}" ${paint(null, look.rim)} stroke-width="4"/>
+          <circle cx="${c}" cy="${c}" r="${r + 0.5}" ${paint(null, look.rim)} stroke-width="5"/>
           <circle cx="${c}" cy="${c}" r="16" ${paint(look.bg, look.rim)} stroke-width="4"/>
         </g>
         <path d="M274 150L304 137V163Z" ${paint(look.btn, look.bg)} stroke-width="3"/>

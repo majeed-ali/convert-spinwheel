@@ -19,7 +19,7 @@ import {
 } from "@shopify/polaris";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
-import { DEFAULT_THEME, LEGACY_COLORS, MATCH_STORE, sliceColor } from "../services/wheel-designs";
+import { DEFAULT_THEME, LEGACY_COLORS, MATCH_STORE, refreshOldLook, sliceColor } from "../services/wheel-designs";
 import PopupPreview from "../components/popup-preview";
 import { ColorField, DesignPicker } from "../components/design-fields";
 
@@ -53,9 +53,10 @@ export const loader = async ({ request, params }) => {
   }
 
   const triggers = parseJsonField(campaign.triggers, {});
-  const themeSettings = parseJsonField(campaign.themeSettings, {});
+  const look = refreshOldLook(parseJsonField(campaign.themeSettings, {}), campaign.segments);
+  campaign.segments = look.segments;
 
-  return JSON.parse(JSON.stringify({ campaign, triggers, themeSettings }));
+  return JSON.parse(JSON.stringify({ campaign, triggers, themeSettings: look.theme }));
 };
 
 export const action = async ({ request, params }) => {

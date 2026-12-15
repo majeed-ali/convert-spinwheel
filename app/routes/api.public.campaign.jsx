@@ -14,6 +14,7 @@ function parseJsonField(value, fallback) {
 
 import { getOrInitShop, ensureDefaultCampaign, checkAndResetMonthlyCycle } from "../services/billing.server";
 import { normalizePlanKey, getImpressionLimit } from "../services/plans";
+import { refreshOldLook } from "../services/wheel-designs";
 
 export const loader = async ({ request }) => {
   const url = new URL(request.url);
@@ -116,6 +117,8 @@ export const loader = async ({ request }) => {
 
   const canonicalDomain = shop.shopifyDomain || cleanDomain;
 
+    const look = refreshOldLook(parseJsonField(selectedCampaign.themeSettings, {}), segments);
+
     const responsePayload = {
       campaign: {
         id: selectedCampaign.id,
@@ -123,8 +126,8 @@ export const loader = async ({ request }) => {
         name: selectedCampaign.name,
         type: selectedCampaign.type,
         triggers: parseJsonField(selectedCampaign.triggers, {}),
-        themeSettings: parseJsonField(selectedCampaign.themeSettings, {}),
-        segments: segments.map((s) => ({
+        themeSettings: look.theme,
+        segments: look.segments.map((s) => ({
           id: s.id,
           label: s.label,
           hexColor: s.hexColor,

@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { useFetcher, useNavigate } from "react-router";
 import { Badge, BlockStack, Button, Card, InlineStack, Select, Text } from "@shopify/polaris";
-import { MATCH_STORE, WHEEL_DESIGNS } from "../services/wheel-designs";
+import { MATCH_STORE, WHEEL_DESIGNS, refreshOldLook } from "../services/wheel-designs";
 
 function parseTheme(campaign) {
   try {
-    return JSON.parse(campaign?.themeSettings || "{}");
+    return refreshOldLook(JSON.parse(campaign?.themeSettings || "{}"), campaign?.segments || []).theme;
   } catch (_error) {
     return {};
   }
